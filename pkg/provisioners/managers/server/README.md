@@ -67,15 +67,43 @@ This is the clearest controller-side expression of the lifecycle DAG model:
 - cloud-init augmentation translates higher-level SSH CA semantics into machine
   bootstrap material
 
-The readiness of the identity, networks and security groups, and the
-provider-create gates, are checked only until the server first boots
-(`status.provisionedAt`). They protect a create. The controller polls, so on a
-booted server the same check would run every period, and a security group
-briefly not ready — mid rule edit — would mark every server on it waiting and
-skip their observation. After boot the provider reports what the gate used to:
-a security group added to the spec that Neutron does not have yet fails the pass
-like any other answer from the cloud, reported at the poll rate; see
-[`pkg/providers/internal/openstack`](../../providers/internal/openstack/README.md).
+### Create preconditions
+
+`checkCreatePreconditions` is what a create needs: the identity, networks and
+security groups ready, then the provider-create gates satisfied. The check is
+cheap cache reads, the gates last. It protects a create, and is not the answer
+for a server Nova already has: the controller polls, so on such a server it would
+run every period, and a security group briefly not ready (mid rule edit) would
+mark every server on it waiting and skip their observation.
+
+Nothing stored says whether Nova has a server. `status.scheduledAt` feeds only
+the scheduling histogram (`transitions.go`) and is never read to decide this. So
+the decision is the provider's, in two places:
+
+- `Provision`, while `status.provisionedAt` is nil, runs the check against the
+  cache. A pass carries on as before. A failure asks the provider
+  `ServerKnown`, which reads the project's kept server list (never forcing a
+  fresh one; see the OpenStack provider's
+  [Kept Lists](../../providers/internal/openstack/README.md#kept-lists)).
+  - Not found: the failure is returned as it is (terminal, user action,
+    recheck or yield). Core polls the resource at the slot after any of them,
+    so a verdict read from a stale list clears on the next poll.
+  - Found: the failure is ignored and the pass goes on to the create retry
+    handler and `CreateServer`. The retry handler MUST run when the server is
+    found: a failed create that Nova holds is deleted and retried from there,
+    and its gates are reset, so it would otherwise wait for ever.
+  - Lookup error: returned.
+- `ServerCreateOptions.CreatePreconditions` is the same check; `CreateServer`
+  runs it once a fresh read says Nova has no such server, before the port, the
+  floating IP or the placement preflight, and returns its errors as they are
+  (user action and terminal stay). A server Nova has never reaches it.
+
+A kept list can be a minute old, so `ServerKnown` can be wrong either way, and
+both are safe. A server that is gone but still listed carries on to the
+provider, whose fresh read finds it missing and runs the check. A server just
+created but not listed shows a failing check's verdict for one poll: a create
+retires the project's lists, so the next pass lists afresh and finds it. A token with no project keeps no list;
+the server is then not known.
 
 References to resources the spec no longer names are released when the provider
 reports the port converged (`ServerCreateResult.PortConverged`), and only then:

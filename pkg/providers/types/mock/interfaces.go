@@ -581,6 +581,21 @@ func (mr *MockServerMockRecorder) RebootServer(ctx, identity, server, hard any) 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RebootServer", reflect.TypeOf((*MockServer)(nil).RebootServer), ctx, identity, server, hard)
 }
 
+// ServerKnown mocks base method.
+func (m *MockServer) ServerKnown(ctx context.Context, identity *v1alpha1.Identity, server *v1alpha1.Server) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ServerKnown", ctx, identity, server)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ServerKnown indicates an expected call of ServerKnown.
+func (mr *MockServerMockRecorder) ServerKnown(ctx, identity, server any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ServerKnown", reflect.TypeOf((*MockServer)(nil).ServerKnown), ctx, identity, server)
+}
+
 // StartServer mocks base method.
 func (m *MockServer) StartServer(ctx context.Context, identity *v1alpha1.Identity, server *v1alpha1.Server) error {
 	m.ctrl.T.Helper()
@@ -1164,6 +1179,21 @@ func (m *MockProvider) Region(ctx context.Context) (*v1alpha1.Region, error) {
 func (mr *MockProviderMockRecorder) Region(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Region", reflect.TypeOf((*MockProvider)(nil).Region), ctx)
+}
+
+// ServerKnown mocks base method.
+func (m *MockProvider) ServerKnown(ctx context.Context, identity *v1alpha1.Identity, server *v1alpha1.Server) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ServerKnown", ctx, identity, server)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ServerKnown indicates an expected call of ServerKnown.
+func (mr *MockProviderMockRecorder) ServerKnown(ctx, identity, server any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ServerKnown", reflect.TypeOf((*MockProvider)(nil).ServerKnown), ctx, identity, server)
 }
 
 // StartServer mocks base method.

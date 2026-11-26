@@ -1038,6 +1038,14 @@ So:
 - `UpdateServerState`, the create-retry gate's read, retires the project's
   lists before reading, so it always asks the cloud.
 
+`ServerKnown` is the server provisioner's prefilter for its create
+preconditions (see the server provisioner README's Create Preconditions
+section). It reads through the same list as `GetServer`, but never forces a
+fresh one: a list opened within `keptListTTL` answers it, found or not, and it
+lists only when none is kept. A server it misses is waited for one poll, not
+created; the create itself is guarded by `GetServer`'s fresh not-found. A token
+with no project reports not known without listing.
+
 A not-found retires nothing: a server missing for good costs one list per read
 of it, and the rest of its project keeps the kept list. Lists are per project,
 not per credential, because a pinned server is created with the Region admin

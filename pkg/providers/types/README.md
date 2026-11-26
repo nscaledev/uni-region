@@ -75,7 +75,11 @@ continue to be passed directly through many provider interface methods.
   read and validation failures are returned so the caller preserves the last
   state.
 - `ServerCreateOptions` carries launch-time derived inputs without forcing them
-  into the persisted `Server` CRD shape.
+  into the persisted `Server` CRD shape. `CreatePreconditions` is the server
+  provisioner's check, which a provider MUST run once it has read afresh that the
+  server does not exist and before it writes anything for it, returning its error
+  as it is. `Provider.ServerKnown` is the cheap prefilter before that: whether a
+  kept list has the server, never a forced read.
 - `ServerVolumeAttachment` contains only provider-neutral observation needed by
   higher layers: the optional guest device name. Provider IDs and SDK-native
   attachment objects remain inside the concrete provider.

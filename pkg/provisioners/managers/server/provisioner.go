@@ -463,17 +463,23 @@ func (p *Provisioner) handleProviderCreateRetry(ctx context.Context, provider ty
 	return true, p.deleteFailedProviderServer(ctx, provider, identity, attempt, maxAttempts)
 }
 
-// blockUntilDependenciesReady gates provider create on the readiness of the
-// server's separately-provisioned platform dependencies: its identity, networks
-// and security groups. Attempting a create before these are provisioned yields a
-// doomed provider call that the retry machinery then has to mop up; gating here
-// turns that into an explicit, self-explanatory wait.
+// checkCreatePreconditions checks what a provider create needs: the readiness of
+// the server's separately-provisioned platform dependencies, its identity,
+// networks and security groups, then the provider create gates, a wait on
+// another service. Attempting a create before these are provisioned yields a
+// doomed provider call that the retry machinery then has to mop up; checking
+// here turns that into an explicit, self-explanatory wait.
 //
-// Only these are gated. The SSH certificate authority is synchronous spec data
+// Cache reads come first and the gates last, so anything that reads the cloud
+// is only paid once the rest has passed. The check MUST run, and pass, before a
+// server is created, and it is not the answer for a server Nova already has:
+// see the README's Create Preconditions section.
+//
+// Only these are checked. The SSH certificate authority is synchronous spec data
 // with no readiness to wait on, and public IP capacity is not knowable ahead of
 // allocation. The identity is already fetched, so it is classified directly;
 // networks and security groups are fetched by id.
-func (p *Provisioner) blockUntilDependenciesReady(ctx context.Context, cli client.Client, identity *unikornv1.Identity) error {
+func (p *Provisioner) checkCreatePreconditions(ctx context.Context, cli client.Client, identity *unikornv1.Identity) error {
 	if err := p.classifyDependency(cli, identity); err != nil {
 		return err
 	}
@@ -545,6 +551,33 @@ func (p *Provisioner) classifyDependency(cli client.Client, resource unikornv1co
 	}
 }
 
+// createPreconditionsOrWait runs the create preconditions against the cache.
+//
+// A failure from a server the provider's kept list does not have is returned as
+// it is (Terminal, UserActionRequired, Recheck, Yield). Core polls the resource
+// at the slot after any of them, so a verdict read from a stale list clears on
+// the next poll. When the list has the server the failure is ignored, and the
+// pass goes on to the create retry handler and the provider, which converges the
+// server Nova has. That handler MUST run when the server is found, or a failed
+// create that Nova holds would never be retried.
+func (p *Provisioner) createPreconditionsOrWait(ctx context.Context, cli client.Client, provider types.Provider, identity *unikornv1.Identity) error {
+	err := p.checkCreatePreconditions(ctx, cli, identity)
+	if err == nil {
+		return nil
+	}
+
+	known, lookupErr := provider.ServerKnown(ctx, identity, p.server)
+	if lookupErr != nil {
+		return lookupErr
+	}
+
+	if known {
+		return nil
+	}
+
+	return err
+}
+
 // Provision implements the Provision interface.
 func (p *Provisioner) Provision(ctx context.Context) error {
 	cli, err := coreclient.FromContext(ctx)
@@ -578,11 +611,13 @@ func (p *Provisioner) Provision(ctx context.Context) error {
 
 	defer p.emitTransitions(ctx, cli.Scheme(), before, provider)
 
-	// The gate protects a create. Once the server has booted, a dependency that
-	// is briefly not ready (a security group mid rule edit) must not mark it
-	// waiting on every poll; after boot a missing one fails the pass instead.
+	// The preconditions protect a create. A server Nova already has is not
+	// created again, so a precondition that is briefly not ready (a security group
+	// mid rule edit) must not mark it waiting on every poll of the build or after
+	// boot. Nothing stored says whether Nova has it, so ask the provider's kept
+	// server list; see the README's Create Preconditions section.
 	if p.server.Status.ProvisionedAt == nil {
-		if err := p.blockUntilDependenciesReady(ctx, cli, identity); err != nil {
+		if err := p.createPreconditionsOrWait(ctx, cli, provider, identity); err != nil {
 			return err
 		}
 	}
@@ -605,6 +640,12 @@ func (p *Provisioner) createServerAndReleaseReferences(ctx context.Context, cli 
 	options, err := p.serverCreateOptions(ctx, cli)
 	if err != nil {
 		return err
+	}
+
+	// The authority: the provider runs it once Nova has said it has no such
+	// server, before it creates anything.
+	options.CreatePreconditions = func(ctx context.Context) error {
+		return p.checkCreatePreconditions(ctx, cli, identity)
 	}
 
 	result, provisionErr := provider.CreateServer(ctx, identity, p.server, options)

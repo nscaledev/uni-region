@@ -119,7 +119,7 @@ func TestBlockUntilResourceReadyNotFound(t *testing.T) {
 	require.True(t, provisioners.IsTerminal(err), "a missing referenced dependency is terminal")
 }
 
-// TestBlockUntilDependenciesReadyGateYieldIsTyped pins the provider-create-gate
+// TestCheckCreatePreconditionsGateYieldIsTyped pins the provider-create-gate
 // wait as a typed yield carrying the gate names.
 //
 // WHY: the gate is satisfied by a separate service, so a server can legitimately
@@ -127,7 +127,7 @@ func TestBlockUntilResourceReadyNotFound(t *testing.T) {
 // indistinguishable from every other one in this function. The message is asserted
 // as well as the reason, because the outstanding gate name is the diagnostic
 // value.
-func TestBlockUntilDependenciesReadyGateYieldIsTyped(t *testing.T) {
+func TestCheckCreatePreconditionsGateYieldIsTyped(t *testing.T) {
 	t.Parallel()
 
 	cli := retryClient(t)
@@ -154,7 +154,7 @@ func TestBlockUntilDependenciesReadyGateYieldIsTyped(t *testing.T) {
 	t.Run("UnwrittenGateYieldsTypedAndNamesTheGate", func(t *testing.T) {
 		t.Parallel()
 
-		err := serverprovisioner.BlockUntilDependenciesReadyForTest(t.Context(), newServer("", false), cli, identity)
+		err := serverprovisioner.CheckCreatePreconditionsForTest(t.Context(), newServer("", false), cli, identity)
 		require.Error(t, err)
 
 		var perr *provisioners.Error
@@ -169,7 +169,7 @@ func TestBlockUntilDependenciesReadyGateYieldIsTyped(t *testing.T) {
 	t.Run("FalseGateYieldsTypedAndNamesTheGate", func(t *testing.T) {
 		t.Parallel()
 
-		err := serverprovisioner.BlockUntilDependenciesReadyForTest(t.Context(), newServer(corev1.ConditionFalse, true), cli, identity)
+		err := serverprovisioner.CheckCreatePreconditionsForTest(t.Context(), newServer(corev1.ConditionFalse, true), cli, identity)
 		require.Error(t, err)
 
 		var perr *provisioners.Error
@@ -182,7 +182,7 @@ func TestBlockUntilDependenciesReadyGateYieldIsTyped(t *testing.T) {
 	t.Run("SatisfiedGatePasses", func(t *testing.T) {
 		t.Parallel()
 
-		err := serverprovisioner.BlockUntilDependenciesReadyForTest(t.Context(), newServer(corev1.ConditionTrue, true), cli, identity)
+		err := serverprovisioner.CheckCreatePreconditionsForTest(t.Context(), newServer(corev1.ConditionTrue, true), cli, identity)
 		require.NoError(t, err, "a satisfied gate must not block the create path")
 	})
 }

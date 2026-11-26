@@ -17,6 +17,8 @@ limitations under the License.
 package simulated_test
 
 import (
+	"context"
+	"errors"
 	"net"
 	"testing"
 
@@ -372,4 +374,24 @@ func TestCreateLoadBalancerFailsWhenNetworkMissing(t *testing.T) {
 
 func ptrTo[T any](v T) *T {
 	return &v
+}
+
+// TestCreateServerHonoursThePreconditions pins that the simulated provider asks
+// the create preconditions before it creates, as every provider MUST, and holds
+// no server a kept list could know.
+var errNotReady = errors.New("not ready")
+
+func TestCreateServerHonoursThePreconditions(t *testing.T) {
+	t.Parallel()
+
+	provider := newProvider(t)
+
+	_, err := provider.CreateServer(t.Context(), nil, nil, &types.ServerCreateOptions{
+		CreatePreconditions: func(context.Context) error { return errNotReady },
+	})
+	require.ErrorIs(t, err, errNotReady)
+
+	known, err := provider.ServerKnown(t.Context(), nil, nil)
+	require.NoError(t, err)
+	require.False(t, known)
 }
