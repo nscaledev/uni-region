@@ -43,33 +43,23 @@ related dependencies rather than from nested path scope.
   uploads, images predating the label) or an architecture are not rejected,
   because absence of evidence is not evidence of incompatibility
 - create/update can validate and bind an SSH certificate authority
-- create/update execute as sagas. Before the terminal Server write, they acquire
-  new Volume claims. The terminal write persists only Server intent; the Volume
-  controller owns the corresponding Server reference and places it before
-  provider attachment. The Volume controller leaves an unconfirmed claim
-  untouched while its Server is absent or does not yet contain the attachment
-  intent. Saga compensation attempts to release claims after a failed terminal
-  write.
-  Update also repairs a missing claim for Volume intent already present on the
-  Server. Removed claims remain until the Volume controller reconciles the
-  changed Server intent. Providers remain exclusively controller-owned
-- Claim records identify the Server but not the request that created them.
-  Concurrent updates for the same Server can therefore clear a winning claim
-  during compensation. A failed multi-Volume rollback can also leave claims
-  without Server intent. The Volume controller retains these ambiguous claims,
-  so they require operator repair.
+- create/update execute as sagas whose only Volume write is the Server's own
+  `spec.volumes`. The handler never writes `Volume.Spec.ClaimRef`: the Volume
+  controller is the only claim writer, grants it to the oldest asking Server,
+  and places the Server reference before provider attachment (see the Volume
+  provisioner README's Claims section). A failed terminal write leaves nothing
+  to compensate. Providers remain exclusively controller-owned
 - v2 reads the stored per-Volume attachment state (attachment progress, optional
   provider device, and a safe message). A removed Volume remains in this
   projection while its observed attachment deprovisions and disappears only
   when the controller clears that status row. The read `spec.volumes` is the
   complete desired existing-Volume set; create omission means no attachments,
   update omission preserves it, and explicit update replacement (including an
-  empty list) changes it. A Volume claimed by another Server is rejected with
-  HTTP 422 until detached. A same-Server claim is accepted only for Volume intent
-  already persisted on that Server; otherwise it returns HTTP 409 so concurrent
-  updates cannot share and then compensate the same claim. The handler validates
-  duplicate, deletion, claim, scope, and VolumeClass/Flavor compatibility before
-  it claims Volumes. A VolumeClass must define a non-empty supported-flavor list
+  empty list) changes it. A Volume held by another Server is accepted: the new
+  Server waits for the claim before boot (the volume precondition in the server
+  provisioner README) and its Volume row reports who holds it. The handler
+  validates duplicate IDs, a Volume being deleted (HTTP 422: it never clears),
+  scope, and VolumeClass/Flavor compatibility. A VolumeClass must define a non-empty supported-flavor list
   that contains the Server flavor. The handler returns HTTP 422 when the class
   is missing, the list is unset or empty, or the flavor does not match. The
   handler never calls a provider.

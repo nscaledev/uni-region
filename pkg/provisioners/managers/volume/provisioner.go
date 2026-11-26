@@ -41,7 +41,6 @@ import (
 	"k8s.io/client-go/util/retry"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 // Options allows access to CLI options in the provisioner.
@@ -105,15 +104,20 @@ func (p *Provisioner) Provision(ctx context.Context) error {
 	return p.reconcileVolume(ctx, provider, identity)
 }
 
+// reconcileVolume is the only writer of ClaimRef: it grants an unclaimed Volume
+// and moves a claim only after teardown. See the README's Claims section.
 func (p *Provisioner) reconcileVolume(ctx context.Context, provider types.Provider, identity *unikornv1.Identity) error {
+	askers, err := p.listAskers(ctx)
+	if err != nil {
+		return err
+	}
+
 	if p.volume.Spec.ClaimRef == nil {
-		p.volume.Status.AttachedAt = nil
+		return p.reconcileUnclaimed(ctx, provider, identity, askers)
+	}
 
-		if err := manager.ResourceReady(ctx, identity); err != nil {
-			return err
-		}
-
-		return provider.CreateVolume(ctx, identity, p.volume)
+	if err := p.projectWaiting(ctx, askers, p.volume.Spec.ClaimRef.ID); err != nil {
+		return err
 	}
 
 	server, exists, err := p.claimedServer(ctx)
@@ -122,19 +126,40 @@ func (p *Provisioner) reconcileVolume(ctx context.Context, provider types.Provid
 	}
 
 	if exists {
-		return p.reconcileServerClaim(ctx, provider, identity, server)
+		return p.reconcileServerClaim(ctx, provider, identity, server, askers)
 	}
 
-	// The create saga claims before writing the Server. Without a confirmed
-	// attachment, wait for that write or its compensation to become visible.
-	if p.volume.Status.AttachedAt == nil {
-		return provisioners.ErrYield
-	}
-
+	// The claim was granted from a Server that is gone: nothing to wait for.
 	return p.teardownClaim(ctx, provider, identity, nil, "")
 }
 
-func (p *Provisioner) reconcileServerClaim(ctx context.Context, provider types.Provider, identity *unikornv1.Identity, server *unikornv1.Server) error {
+// reconcileUnclaimed grants the claim if anyone asks, else just converges the
+// backing Volume.
+func (p *Provisioner) reconcileUnclaimed(ctx context.Context, provider types.Provider, identity *unikornv1.Identity, askers *askerSet) error {
+	holder, err := p.grantClaim(ctx, askers)
+	if err != nil {
+		return err
+	}
+
+	if err := p.projectWaiting(ctx, askers, holder); err != nil {
+		return err
+	}
+
+	if holder != "" {
+		// Reconcile the claimed Volume from the stored claim.
+		return provisioners.ErrYield
+	}
+
+	p.volume.Status.AttachedAt = nil
+
+	if err := manager.ResourceReady(ctx, identity); err != nil {
+		return err
+	}
+
+	return provider.CreateVolume(ctx, identity, p.volume)
+}
+
+func (p *Provisioner) reconcileServerClaim(ctx context.Context, provider types.Provider, identity *unikornv1.Identity, server *unikornv1.Server, askers *askerSet) error {
 	cli, err := coreclient.FromContext(ctx)
 	if err != nil {
 		return err
@@ -152,13 +177,24 @@ func (p *Provisioner) reconcileServerClaim(ctx context.Context, provider types.P
 	}
 
 	if !serverRequestsVolume(server, p.volume.Name) {
-		// The update saga claims before writing Server intent. Without a confirmed
-		// attachment or controller reference, wait for that write or its compensation.
-		if p.volume.Status.AttachedAt == nil && !controllerutil.ContainsFinalizer(server, reference) {
-			return provisioners.ErrYield
+		return p.teardownClaim(ctx, provider, identity, server, reference)
+	}
+
+	// A holder gives way to an older asker only once a fresh read says Nova does
+	// not have its server: tear down, release, and the next pass grants it. A
+	// server Nova has keeps the claim, and so does one the read cannot settle:
+	// the error is returned, the claim untouched. Nothing stored says whether
+	// Nova has the server, and this reads no condition. Known gap: "not in Nova"
+	// can be read just before the holder's create POST; see the README's Claims.
+	if askers.olderAsker(server) {
+		exists, err := provider.ServerExists(ctx, identity, server)
+		if err != nil {
+			return err
 		}
 
-		return p.teardownClaim(ctx, provider, identity, server, reference)
+		if !exists {
+			return p.teardownClaim(ctx, provider, identity, server, reference)
+		}
 	}
 
 	if err := manager.AddResourceReference(ctx, cli, &unikornv1.Server{}, client.ObjectKeyFromObject(server), reference); err != nil {
@@ -292,7 +328,9 @@ func (p *Provisioner) handleAttachmentError(ctx context.Context, server *unikorn
 
 // waitForServer records why attachment is blocked.  A server still coming up
 // is progress, so the volume yields; one that has failed may recover but is not
-// moving, so the volume reports it and waits for the next poll.
+// moving, so the volume reports it and waits for the next poll. A server waiting
+// on its own dependencies may wait indefinitely, so the volume rechecks at the
+// poll slot rather than every yield.
 func (p *Provisioner) waitForServer(ctx context.Context, server *unikornv1.Server, condition *unikornv1core.TypedCondition[unikornv1core.ProvisioningConditionReason], conditionErr error) error {
 	if conditionErr == nil && serverFailed(condition.Reason) {
 		if err := p.setAttachmentStatus(ctx, server, unikornv1.AttachmentErrored, nil, "server provisioning failed"); err != nil {
@@ -309,6 +347,10 @@ func (p *Provisioner) waitForServer(ctx context.Context, server *unikornv1.Serve
 
 	if err := p.setAttachmentStatus(ctx, server, unikornv1.AttachmentProvisioning, nil, "waiting for server provisioning"); err != nil {
 		return err
+	}
+
+	if conditionErr == nil && condition.Reason == unikornv1core.ConditionReasonDependencyNotReady {
+		return provisioners.Recheck(unikornv1core.ConditionReasonDependencyNotReady, "waiting for the server's own dependencies")
 	}
 
 	return provisioners.ErrYield

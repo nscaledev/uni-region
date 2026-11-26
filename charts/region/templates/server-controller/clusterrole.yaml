@@ -24,6 +24,14 @@ rules:
   - regions
   verbs:
   - get
+# Read volume claims for the pre-boot gate.
+- apiGroups:
+  - region.unikorn-cloud.org
+  resources:
+  - volumes
+  verbs:
+  - list
+  - watch
 # Manage references.
 - apiGroups:
   - region.unikorn-cloud.org

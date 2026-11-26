@@ -628,7 +628,9 @@ func TestServerCreateV2SagaPersistsServer(t *testing.T) {
 	require.Equal(t, result.Spec.ImageId, created.Spec.Image.ID)
 }
 
-func TestServerCreateV2ClaimsRequestedVolumes(t *testing.T) {
+// The handler records the Volumes a Server wants and never writes a claim:
+// the Volume controller is the only writer. See the README's Volume claims section.
+func TestServerCreateV2RecordsVolumesWithoutClaiming(t *testing.T) {
 	t.Parallel()
 
 	ctrl := gomock.NewController(t)
@@ -646,7 +648,95 @@ func TestServerCreateV2ClaimsRequestedVolumes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, *request.Spec.Volumes, *result.Spec.Volumes)
 	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKey{Namespace: srvNamespace, Name: srvVolumeID}, volume))
-	require.Equal(t, &regionv1.VolumeClaimRef{Kind: regionv1.VolumeClaimKindServer, ID: result.Metadata.Id}, volume.Spec.ClaimRef)
+	require.Nil(t, volume.Spec.ClaimRef)
+}
+
+// A Volume held by another Server is accepted: the Server waits for the claim.
+func TestServerCreateV2AcceptsVolumeClaimedByAnotherServer(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	volume := testSrvVolume()
+	volume.Spec.ClaimRef = &regionv1.VolumeClaimRef{Kind: regionv1.VolumeClaimKindServer, ID: srvNonexistentID}
+	k8sClient := newSrvFakeClient(t, testSrvNetworkWithProject(srvProjectID), testSrvRegion(), volume).Build()
+	mockIdentity := identitymock.NewMockClientWithResponsesInterface(ctrl)
+	expectProjectFound(mockIdentity)
+	c := server.NewClientV2(common.ClientArgs{Client: k8sClient, Namespace: srvNamespace, Identity: mockIdentity, Providers: newMockProvidersWithReadyImage(ctrl)})
+	request := minimalServerV2CreateRequest()
+	request.Spec.Volumes = &openapi.ServerV2VolumeList{idstest.MustParseVolumeID(srvVolumeID)}
+
+	result, err := c.CreateV2(withPrincipal(rbac.NewContext(t.Context(), aclWithOrgScopeServerCreate())), request)
+
+	require.NoError(t, err)
+	require.Equal(t, *request.Spec.Volumes, *result.Spec.Volumes)
+	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(volume), volume))
+	require.Equal(t, srvNonexistentID, volume.Spec.ClaimRef.ID)
+}
+
+// The checks that stay in the handler: each is a request that must change.
+func TestServerCreateV2RejectsInvalidVolumes(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		mutate  func(*regionv1.Volume)
+		ids     []string
+		wantErr string
+	}{
+		"deleting": {
+			mutate: func(volume *regionv1.Volume) {
+				now := metav1.Now()
+				volume.DeletionTimestamp = &now
+				volume.Finalizers = []string{"example.unikorn-cloud.org/keep"}
+			},
+			ids:     []string{srvVolumeID},
+			wantErr: "volume is being deleted",
+		},
+		"different project": {
+			mutate:  func(volume *regionv1.Volume) { volume.Labels[coreconstants.ProjectLabel] = srvNonexistentID },
+			ids:     []string{srvVolumeID},
+			wantErr: "volume must have the same Region, Identity, organization, and project as the Server",
+		},
+		"class not defined in region": {
+			mutate:  func(volume *regionv1.Volume) { volume.Spec.VolumeClassID = "slow" },
+			ids:     []string{srvVolumeID},
+			wantErr: `volume class "slow" is not defined in the region`,
+		},
+		"duplicate": {
+			ids:     []string{srvVolumeID, srvVolumeID},
+			wantErr: "volumes must not contain duplicate IDs",
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ctrl := gomock.NewController(t)
+			volume := testSrvVolume()
+
+			if test.mutate != nil {
+				test.mutate(volume)
+			}
+
+			k8sClient := newSrvFakeClient(t, testSrvNetworkWithProject(srvProjectID), testSrvRegion(), volume).Build()
+			mockIdentity := identitymock.NewMockClientWithResponsesInterface(ctrl)
+			expectProjectFound(mockIdentity)
+			c := server.NewClientV2(common.ClientArgs{Client: k8sClient, Namespace: srvNamespace, Identity: mockIdentity, Providers: newMockProvidersWithReadyImage(ctrl)})
+			request := minimalServerV2CreateRequest()
+
+			list := openapi.ServerV2VolumeList{}
+			for _, id := range test.ids {
+				list = append(list, idstest.MustParseVolumeID(id))
+			}
+
+			request.Spec.Volumes = &list
+
+			_, err := c.CreateV2(withPrincipal(rbac.NewContext(t.Context(), aclWithOrgScopeServerCreate())), request)
+
+			require.True(t, coreerrors.IsUnprocessableContent(err), "expected 422, got: %v", err)
+			require.EqualError(t, err, test.wantErr)
+		})
+	}
 }
 
 func TestServerCreateV2RejectsUnreadableVolume(t *testing.T) {
@@ -1313,7 +1403,7 @@ func TestServerUpdateV2VolumeSetSemantics(t *testing.T) {
 	require.Equal(t, &regionv1.VolumeClaimRef{Kind: regionv1.VolumeClaimKindServer, ID: srvServerID}, volume.Spec.ClaimRef)
 }
 
-func TestServerUpdateV2ClaimsAddedVolumeBeforeServerUpdate(t *testing.T) {
+func TestServerUpdateV2RecordsAddedVolumeWithoutClaiming(t *testing.T) {
 	t.Parallel()
 
 	resource := testServerV2(srvServerID)
@@ -1339,39 +1429,10 @@ func TestServerUpdateV2ClaimsAddedVolumeBeforeServerUpdate(t *testing.T) {
 
 	_, err := c.UpdateV2(withPrincipal(rbac.NewContext(t.Context(), aclWithSrvUpdate())), idstest.MustParseServerID(resource.Name), request)
 	require.NoError(t, err)
+	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(resource), resource))
+	require.Equal(t, []regionv1.ServerVolumeSpec{{ID: srvVolumeID}, {ID: srvVolumeID2}}, resource.Spec.Volumes)
 	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(addedVolume), addedVolume))
-	require.Equal(t, &regionv1.VolumeClaimRef{Kind: regionv1.VolumeClaimKindServer, ID: resource.Name}, addedVolume.Spec.ClaimRef)
-}
-
-func TestServerUpdateV2ReturnsConflictWhenClaimChangesConcurrently(t *testing.T) {
-	t.Parallel()
-
-	resource := testServerV2(srvServerID)
-	volume := testSrvVolume()
-	k8sClient := newSrvFakeClient(t, testSrvNetworkWithProject(srvProjectID), testSrvRegion(), resource, volume).
-		WithInterceptorFuncs(interceptor.Funcs{
-			Patch: func(_ context.Context, _ client.WithWatch, object client.Object, _ client.Patch, _ ...client.PatchOption) error {
-				if _, ok := object.(*regionv1.Volume); ok {
-					return kerrors.NewConflict(schema.GroupResource{Group: regionv1.GroupName, Resource: "volumes"}, object.GetName(), nil)
-				}
-
-				return nil
-			},
-		}).
-		Build()
-	c := server.NewClientV2(common.ClientArgs{Client: k8sClient, Namespace: srvNamespace})
-	request := &openapi.ServerV2Update{
-		Metadata: coreapi.ResourceWriteMetadata{Name: resource.Name},
-		Spec: openapi.ServerV2Spec{
-			FlavorId: resource.Spec.FlavorID,
-			ImageId:  resource.Spec.Image.ID,
-			Volumes:  &openapi.ServerV2VolumeList{idstest.MustParseVolumeID(volume.Name)},
-		},
-	}
-
-	_, err := c.UpdateV2(withPrincipal(rbac.NewContext(t.Context(), aclWithSrvUpdate())), idstest.MustParseServerID(resource.Name), request)
-
-	require.True(t, coreerrors.IsConflict(err), "expected 409 conflict, got: %v", err)
+	require.Nil(t, addedVolume.Spec.ClaimRef)
 }
 
 func TestServerUpdateV2ReturnsConflictWhenServerChangesConcurrently(t *testing.T) {
@@ -1399,31 +1460,9 @@ func TestServerUpdateV2ReturnsConflictWhenServerChangesConcurrently(t *testing.T
 	require.True(t, coreerrors.IsConflict(err), "expected 409 conflict, got: %v", err)
 }
 
-func TestServerUpdateV2RepairsMissingClaimForCurrentIntent(t *testing.T) {
-	t.Parallel()
-
-	resource := testServerV2(srvServerID)
-	resource.Generation = 2
-	resource.Spec.Volumes = []regionv1.ServerVolumeSpec{{ID: srvVolumeID}}
-	volume := testSrvVolume()
-	k8sClient := newSrvFakeClient(t, testSrvNetworkWithProject(srvProjectID), testSrvRegion(), resource, volume).Build()
-	c := server.NewClientV2(common.ClientArgs{Client: k8sClient, Namespace: srvNamespace})
-	request := &openapi.ServerV2Update{
-		Metadata: coreapi.ResourceWriteMetadata{Name: resource.Name},
-		Spec: openapi.ServerV2Spec{
-			FlavorId: resource.Spec.FlavorID,
-			ImageId:  resource.Spec.Image.ID,
-			Volumes:  &openapi.ServerV2VolumeList{idstest.MustParseVolumeID(srvVolumeID)},
-		},
-	}
-
-	_, err := c.UpdateV2(withPrincipal(rbac.NewContext(t.Context(), aclWithSrvUpdate())), idstest.MustParseServerID(resource.Name), request)
-	require.NoError(t, err)
-	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(volume), volume))
-	require.Equal(t, &regionv1.VolumeClaimRef{Kind: regionv1.VolumeClaimKindServer, ID: resource.Name}, volume.Spec.ClaimRef)
-}
-
-func TestServerUpdateV2RejectsVolumeClaimedByAnotherServer(t *testing.T) {
+// A Volume held by another Server is accepted on update: the Server waits for
+// the claim, and the request does not touch the Volume.
+func TestServerUpdateV2AcceptsVolumeClaimedByAnotherServer(t *testing.T) {
 	t.Parallel()
 
 	resource := testServerV2(srvServerID)
@@ -1441,17 +1480,21 @@ func TestServerUpdateV2RejectsVolumeClaimedByAnotherServer(t *testing.T) {
 	}
 
 	_, err := c.UpdateV2(withPrincipal(rbac.NewContext(t.Context(), aclWithSrvUpdate())), idstest.MustParseServerID(resource.Name), request)
-
-	require.True(t, coreerrors.IsUnprocessableContent(err))
-	require.EqualError(t, err, "volume is already claimed by another server")
+	require.NoError(t, err)
+	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(resource), resource))
+	require.Equal(t, []regionv1.ServerVolumeSpec{{ID: srvVolumeID}}, resource.Spec.Volumes)
+	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(volume), volume))
+	require.Equal(t, srvNonexistentID, volume.Spec.ClaimRef.ID)
 }
 
-func TestServerUpdateV2RejectsConcurrentClaimForNewIntent(t *testing.T) {
+func TestServerUpdateV2RejectsDeletingVolume(t *testing.T) {
 	t.Parallel()
 
 	resource := testServerV2(srvServerID)
 	volume := testSrvVolume()
-	volume.Spec.ClaimRef = &regionv1.VolumeClaimRef{Kind: regionv1.VolumeClaimKindServer, ID: resource.Name}
+	now := metav1.Now()
+	volume.DeletionTimestamp = &now
+	volume.Finalizers = []string{"example.unikorn-cloud.org/keep"}
 	k8sClient := newSrvFakeClient(t, testSrvNetworkWithProject(srvProjectID), testSrvRegion(), resource, volume).Build()
 	c := server.NewClientV2(common.ClientArgs{Client: k8sClient, Namespace: srvNamespace})
 	request := &openapi.ServerV2Update{
@@ -1459,17 +1502,14 @@ func TestServerUpdateV2RejectsConcurrentClaimForNewIntent(t *testing.T) {
 		Spec: openapi.ServerV2Spec{
 			FlavorId: resource.Spec.FlavorID,
 			ImageId:  resource.Spec.Image.ID,
-			Volumes:  &openapi.ServerV2VolumeList{idstest.MustParseVolumeID(volume.Name)},
+			Volumes:  &openapi.ServerV2VolumeList{idstest.MustParseVolumeID(srvVolumeID)},
 		},
 	}
 
 	_, err := c.UpdateV2(withPrincipal(rbac.NewContext(t.Context(), aclWithSrvUpdate())), idstest.MustParseServerID(resource.Name), request)
 
-	require.True(t, coreerrors.IsConflict(err), "expected 409 conflict, got: %v", err)
-	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(resource), resource))
-	require.Empty(t, resource.Spec.Volumes)
-	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(volume), volume))
-	require.Equal(t, &regionv1.VolumeClaimRef{Kind: regionv1.VolumeClaimKindServer, ID: resource.Name}, volume.Spec.ClaimRef)
+	require.True(t, coreerrors.IsUnprocessableContent(err), "expected 422, got: %v", err)
+	require.EqualError(t, err, "volume is being deleted")
 }
 
 func TestServerUpdateV2SagaReturnsPersistenceError(t *testing.T) {
@@ -1478,19 +1518,15 @@ func TestServerUpdateV2SagaReturnsPersistenceError(t *testing.T) {
 	resource := testServerV2(srvServerID)
 	network := testSrvNetworkWithProject(srvProjectID)
 	volume := testSrvVolume()
-	claimPatches := []string{}
+	volumePatches := 0
 	k8sClient := newSrvFakeClient(t, network, testSrvRegion(), resource, volume).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Patch: func(_ context.Context, _ client.WithWatch, object client.Object, _ client.Patch, _ ...client.PatchOption) error {
-				switch resource := object.(type) {
+				switch object.(type) {
 				case *regionv1.Server:
 					return errServerPersistence
 				case *regionv1.Volume:
-					if resource.Spec.ClaimRef == nil {
-						claimPatches = append(claimPatches, "")
-					} else {
-						claimPatches = append(claimPatches, resource.Spec.ClaimRef.ID)
-					}
+					volumePatches++
 				}
 
 				return nil
@@ -1511,7 +1547,7 @@ func TestServerUpdateV2SagaReturnsPersistenceError(t *testing.T) {
 	_, err := c.UpdateV2(withPrincipal(rbac.NewContext(t.Context(), aclWithSrvUpdate())), idstest.MustParseServerID(resource.Name), request)
 
 	require.ErrorContains(t, err, "unable to update server")
-	require.Equal(t, []string{srvServerID, ""}, claimPatches)
+	require.Zero(t, volumePatches, "the handler must never write a Volume")
 }
 
 func TestServerUpdateV2RejectsFlavorChange(t *testing.T) {

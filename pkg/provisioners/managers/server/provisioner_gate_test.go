@@ -36,6 +36,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // networkWithAvailable returns a named Network carrying the given Available
@@ -292,6 +295,106 @@ func TestCheckCreatePreconditionsImageGate(t *testing.T) {
 			require.ErrorIs(t, err, tc.wantKind)
 			require.Equal(t, tc.wantReason, perr.Reason())
 			require.Contains(t, perr.Message(), tc.wantMsg)
+		})
+	}
+}
+
+// TestCheckCreatePreconditionsVolumeGate pins the volume precondition: a
+// Volume claimed by this server passes; one held by another server, or not yet
+// claimed is a Yield (the Volume controller claims within seconds); one held by
+// another server is a Recheck at the poll slot; one that is gone or being
+// deleted never comes back, so it is terminal.
+func TestCheckCreatePreconditionsVolumeGate(t *testing.T) {
+	t.Parallel()
+
+	const volumeID = "33333333-3333-4333-a333-333333333333"
+
+	identity := &regionv1.Identity{}
+	identity.Name = "identity-1"
+	identity.SetProvisioningCondition(corev1.ConditionTrue, unikornv1core.ConditionReasonProvisioned, "")
+
+	newVolume := func(claimID string) *regionv1.Volume {
+		volume := &regionv1.Volume{}
+		volume.Name = volumeID
+
+		if claimID != "" {
+			volume.Spec.ClaimRef = &regionv1.VolumeClaimRef{Kind: regionv1.VolumeClaimKindServer, ID: claimID}
+		}
+
+		return volume
+	}
+
+	deleting := newVolume("server-1")
+	now := metav1.Now()
+	deleting.DeletionTimestamp = &now
+	deleting.Finalizers = []string{"example.unikorn-cloud.org/keep"}
+
+	testCases := map[string]struct {
+		volume     *regionv1.Volume
+		wantReason unikornv1core.ProvisioningConditionReason
+		wantMsg    string
+		wantKind   error
+		notKind    error
+	}{
+		"claimed by this server passes": {volume: newVolume("server-1")},
+		"claimed by another server is a recheck": {
+			volume:     newVolume("server-2"),
+			wantReason: unikornv1core.ConditionReasonDependencyNotReady,
+			wantMsg:    "volume " + volumeID + " is held by another server",
+			wantKind:   provisioners.ErrRecheck,
+		},
+		"unclaimed is a yield": {
+			volume:     newVolume(""),
+			wantReason: unikornv1core.ConditionReasonDependencyNotReady,
+			wantMsg:    "waiting for volume " + volumeID + " to be claimed",
+			wantKind:   provisioners.ErrYield,
+			notKind:    provisioners.ErrRecheck,
+		},
+		"gone is terminal": {
+			wantReason: unikornv1core.ConditionReasonDependencyNotFound,
+			wantKind:   provisioners.ErrTerminal,
+		},
+		"being deleted is terminal": {
+			volume:     deleting,
+			wantReason: unikornv1core.ConditionReasonDependencyNotFound,
+			wantKind:   provisioners.ErrTerminal,
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			objects := []client.Object{}
+
+			if tc.volume != nil {
+				tc.volume.Namespace = "default"
+				objects = append(objects, tc.volume)
+			}
+
+			server := &regionv1.Server{}
+			server.Name = "server-1"
+			server.Namespace = "default"
+			server.Spec.Volumes = []regionv1.ServerVolumeSpec{{ID: volumeID}}
+
+			err := serverprovisioner.CheckCreatePreconditionsForTest(t.Context(), server, retryClient(t, objects...), providermock.NewMockProvider(gomock.NewController(t)), identity)
+
+			if tc.wantKind == nil {
+				require.NoError(t, err)
+
+				return
+			}
+
+			var perr *provisioners.Error
+
+			require.ErrorAs(t, err, &perr)
+			require.ErrorIs(t, err, tc.wantKind)
+			require.Equal(t, tc.wantReason, perr.Reason())
+			require.Contains(t, perr.Message(), tc.wantMsg)
+
+			if tc.notKind != nil {
+				require.NotErrorIs(t, err, tc.notKind)
+			}
 		})
 	}
 }

@@ -465,15 +465,16 @@ func (p *Provisioner) handleProviderCreateRetry(ctx context.Context, provider ty
 
 // checkCreatePreconditions checks what a provider create needs: the readiness of
 // the server's separately-provisioned platform dependencies, its identity,
-// networks and security groups, then the provider create gates, a wait on
-// another service, then its image Ready and fitting its flavor. Attempting a create before these are provisioned yields a
+// networks and security groups, its volumes being claimed by it, then the
+// provider create gates, a wait on another service, then its image Ready and
+// fitting its flavor. Attempting a create before these are provisioned yields a
 // doomed provider call that the retry machinery then has to mop up; checking
 // here turns that into an explicit, self-explanatory wait.
 //
 // Cache reads come first, then the gates, and the image, which reads the image
-// service, last: the cloud is only paid once the rest has passed. The check MUST run, and pass, before a
-// server is created, and it is not the answer for a server Nova already has:
-// see the README's Create Preconditions section.
+// service, last: the cloud is only paid once the rest has passed. The check MUST
+// run, and pass, before a server is created, and it is not the answer for a
+// server Nova already has: see the README's Create Preconditions section.
 //
 // Only these are checked. The SSH certificate authority is synchronous spec data
 // with no readiness to wait on, and public IP capacity is not knowable ahead of
@@ -494,6 +495,10 @@ func (p *Provisioner) checkCreatePreconditions(ctx context.Context, cli client.C
 		if err := p.blockUntilResourceReady(ctx, cli, id, &unikornv1.SecurityGroup{}); err != nil {
 			return err
 		}
+	}
+
+	if err := p.blockUntilVolumesClaimed(ctx, cli); err != nil {
+		return err
 	}
 
 	// Typed rather than a bare ErrYield: the manager lifts a reason and message

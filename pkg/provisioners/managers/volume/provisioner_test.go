@@ -200,7 +200,8 @@ func volumeTestClientBuilder(t *testing.T, objects ...client.Object) *fake.Clien
 	restMapper.Add(unikornv1.SchemeGroupVersion.WithKind("Server"), apimeta.RESTScopeNamespace)
 	restMapper.Add(unikornv1.SchemeGroupVersion.WithKind("Volume"), apimeta.RESTScopeNamespace)
 
-	return fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(restMapper).WithObjects(objects...)
+	return fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(restMapper).WithObjects(objects...).
+		WithIndex(&unikornv1.Server{}, volume.ServerVolumeIndex, volume.ServerVolumeIndexFunc)
 }
 
 func volumeMocks(t *testing.T) (*mocktypes.MockProvider, *mockproviders.MockProviders) {
@@ -682,7 +683,7 @@ func TestProvisionDetachesVolumeWhenServerIntentIsRemoved(t *testing.T) {
 	server.Status.Volumes = []unikornv1.ServerVolumeStatus{{ID: testVolumeID, ProvisioningStatus: unikornv1.AttachmentProvisioned}}
 	unrelatedServer := testServer(true)
 	unrelatedServer.Name = testOldServerID
-	unrelatedServer.Status.Volumes = []unikornv1.ServerVolumeStatus{{ID: testVolumeID, ProvisioningStatus: unikornv1.AttachmentProvisioned}}
+	unrelatedServer.Status.Volumes = []unikornv1.ServerVolumeStatus{{ID: "other-volume", ProvisioningStatus: unikornv1.AttachmentProvisioned}}
 
 	providerSet.EXPECT().LookupCloud(testRegionID).Return(provider, nil).Times(2)
 	gomock.InOrder(
@@ -844,7 +845,7 @@ func TestProvisionWaitsForClaimedServer(t *testing.T) {
 	require.Equal(t, unikornv1.AttachmentProvisioning, updatedServer.Status.Volumes[0].ProvisioningStatus)
 }
 
-func TestProvisionWaitsForUnconfirmedClaimWhenServerDoesNotExist(t *testing.T) {
+func TestProvisionReleasesUnattachedClaimWhenServerDoesNotExist(t *testing.T) {
 	t.Parallel()
 
 	provider, providerSet := volumeMocks(t)
@@ -853,19 +854,12 @@ func TestProvisionWaitsForUnconfirmedClaimWhenServerDoesNotExist(t *testing.T) {
 	identity := testIdentity(true)
 
 	providerSet.EXPECT().LookupCloud(testRegionID).Return(provider, nil)
+	provider.EXPECT().DetachVolume(gomock.Any(), identityNamed(), nil, resource).Return(nil)
 
 	provisioner := volume.NewForTest(resource, providerSet, nil)
 	ctx := controllerContext(t, resource, identity)
 	require.ErrorIs(t, provisioner.Provision(ctx), provisioners.ErrYield)
-	require.Nil(t, resource.Status.AttachedAt)
-	require.NotNil(t, resource.Spec.ClaimRef)
-
-	cli, err := coreclient.FromContext(ctx)
-	require.NoError(t, err)
-
-	stored := &unikornv1.Volume{}
-	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(resource), stored))
-	require.NotNil(t, stored.Spec.ClaimRef)
+	require.Nil(t, resource.Spec.ClaimRef)
 }
 
 func TestProvisionReleasesAttachedClaimWhenServerNoLongerExists(t *testing.T) {
@@ -889,7 +883,7 @@ func TestProvisionReleasesAttachedClaimWhenServerNoLongerExists(t *testing.T) {
 	require.Nil(t, resource.Status.AttachedAt)
 }
 
-func TestProvisionWaitsForUnconfirmedClaimBeforeServerIntent(t *testing.T) {
+func TestProvisionReleasesUnattachedClaimWhenServerDoesNotAsk(t *testing.T) {
 	t.Parallel()
 
 	provider, providerSet := volumeMocks(t)
@@ -899,11 +893,12 @@ func TestProvisionWaitsForUnconfirmedClaimBeforeServerIntent(t *testing.T) {
 	server := testServer(true)
 
 	providerSet.EXPECT().LookupCloud(testRegionID).Return(provider, nil)
+	provider.EXPECT().DetachVolume(gomock.Any(), identityNamed(), serverNamed(), resource).Return(nil)
 
 	provisioner := volume.NewForTest(resource, providerSet, nil)
 	ctx := controllerContext(t, resource, identity, server)
 	require.ErrorIs(t, provisioner.Provision(ctx), provisioners.ErrYield)
-	require.NotNil(t, resource.Spec.ClaimRef)
+	require.Nil(t, resource.Spec.ClaimRef)
 }
 
 func TestProvisionDetachesReferencedClaimBeforeAttachmentWasConfirmed(t *testing.T) {
@@ -1159,15 +1154,20 @@ func TestProvisionAttachesToBootedServerWhateverItsPass(t *testing.T) {
 }
 
 // TestProvisionVolumeOnProvisioningServerYields pins that a server still coming
-// up is progress, so the volume retries on the yield timeout.
+// up is progress, so the volume retries on the yield timeout, while one waiting
+// on its own dependencies is rechecked at the poll slot.
 func TestProvisionVolumeOnProvisioningServerYields(t *testing.T) {
 	t.Parallel()
 
-	for _, reason := range []unikornv1core.ProvisioningConditionReason{
-		unikornv1core.ConditionReasonProvisioning,
-		unikornv1core.ConditionReasonDependencyNotReady,
+	for _, tc := range []struct {
+		reason  unikornv1core.ProvisioningConditionReason
+		recheck bool
+	}{
+		{reason: unikornv1core.ConditionReasonProvisioning},
+		// Waiting on its own dependencies may be indefinite: the poll slot.
+		{reason: unikornv1core.ConditionReasonDependencyNotReady, recheck: true},
 	} {
-		t.Run(string(reason), func(t *testing.T) {
+		t.Run(string(tc.reason), func(t *testing.T) {
 			t.Parallel()
 
 			provider, providerSet := volumeMocks(t)
@@ -1177,7 +1177,7 @@ func TestProvisionVolumeOnProvisioningServerYields(t *testing.T) {
 			identity := testIdentity(true)
 			server := testServer(false)
 			server.Spec.Volumes = []unikornv1.ServerVolumeSpec{{ID: testVolumeID}}
-			server.SetProvisioningCondition(corev1.ConditionFalse, reason, "provisioning")
+			server.SetProvisioningCondition(corev1.ConditionFalse, tc.reason, "provisioning")
 
 			providerSet.EXPECT().LookupCloud(testRegionID).Return(provider, nil)
 			provider.EXPECT().CreateVolume(gomock.Any(), identityNamed(), resource).Return(nil)
@@ -1185,7 +1185,12 @@ func TestProvisionVolumeOnProvisioningServerYields(t *testing.T) {
 			provisioner := volume.NewForTest(resource, providerSet, nil)
 			err := provisioner.Provision(controllerContext(t, resource, identity, server))
 			require.ErrorIs(t, err, provisioners.ErrYield)
-			require.NotErrorIs(t, err, provisioners.ErrRecheck)
+
+			if tc.recheck {
+				require.ErrorIs(t, err, provisioners.ErrRecheck)
+			} else {
+				require.NotErrorIs(t, err, provisioners.ErrRecheck)
+			}
 		})
 	}
 }

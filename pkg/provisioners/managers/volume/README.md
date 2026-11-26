@@ -40,10 +40,12 @@ Provider lookup errors also preserve the allocation and finalizer for retry.
 
 Attachment setup starts only after the backing Volume converges. Teardown intent
 is evaluated first so provider creation readiness cannot block claim release or
-detachment. The provisioner reads the Volume claim created by the Server handler
+detachment. The provisioner reads the Volume claim it granted
 and the Server intent, then calls the provider attachment boundary. A
 Server that has not booted gates attachment on its own pass. One still coming up
-(`Provisioning`, `DependencyNotReady`) is progress, so the Volume yields. A failed
+(`Provisioning`) is progress, so the Volume yields. One waiting on its own
+dependencies (`DependencyNotReady`) may wait indefinitely, so the Volume rechecks
+at the poll slot instead of yielding every 10s. A failed
 Server (`Errored`, `DependencyFailed`,
 `DependencyNotFound`) may recover but is not moving: the attachment row reads
 errored, and the Volume reports `DependencyFailed` naming the Server and waits
@@ -61,19 +63,6 @@ Nova refusing an attach with a 409 and no attachment to show for it is a yield
 while a task holds the server, and a recheck otherwise, since a server that
 refuses attachment in its current state is not moving. A volume attached to
 another server is a recheck too.
-Claims are created before the terminal Server write. While `AttachedAt` is nil,
-the provisioner retains a claim if the Server is absent or does not yet request
-the Volume. This wait lets the handler persist attachment intent or complete
-saga compensation.
-
-This coordination does not record which request owns a claim. Concurrent
-updates for the same Server can both treat a same-Server claim as their own. A
-losing update can then clear the claim that the winning update needs. During a
-multi-Volume claim, failed rollback can also leave claims without Server intent.
-The controller cannot distinguish these orphaned claims from claims that await
-the terminal Server write. It leaves the Volume in the provisioning state until
-an operator repairs the claim. This behavior is an accepted limitation until
-claim records include durable ownership or phase.
 Before provider attachment, the Volume controller uses the core reference
 helpers to place its canonical per-Volume reference on the Server. During Server
 deletion those references block Server deprovisioning, so each Volume actively
@@ -114,6 +103,51 @@ Provider observation and status projection happen in the reconcile pass, which
 polls because Cinder moves a volume underneath us. Quota policy, Network
 graph-edge reconciliation, and HTTP handlers remain outside this package. The provider-specific state classification needed to decide
 whether create has converged remains inside the provider implementation.
+
+## Claims
+
+This controller is the only writer of `Volume.Spec.ClaimRef`; the Server
+handler only records what a Server wants. Each pass lists the Servers asking for
+the Volume through a field index on `Server.Spec.Volumes[].id` (and, for stale
+rows, `Server.Status.Volumes[].id`), read from the cache.
+
+- Unclaimed: the claim goes to the oldest asking Server (creation time, then
+  name). A Volume being deleted is never claimed. The write locks on the
+  resource version; a conflict yields and the next pass re-reads.
+- Claimed: the holder keeps the claim while it still asks, unless an older
+  Server asks. Then the holder gives way only once a fresh Nova lookup
+  (`Provider.ServerExists`) says for certain that its server is not there. A
+  server Nova has keeps the claim, so does one the lookup cannot settle: the
+  error is returned and the claim is untouched. The lookup retires nothing (see
+  the OpenStack provider's
+  [Kept Lists](../../../providers/internal/openstack/README.md#kept-lists)) and
+  is made only when an older asker exists. Nothing stored says whether Nova has
+  the server. The holder is torn down first (detach, reference removed), then
+  the claim is released, then the next pass grants it. A claim moves only after
+  teardown is confirmed. Without this, two Servers wanting the same two Volumes
+  in opposite orders could each hold one and wait on the other forever; while
+  neither is in Nova, the oldest Server ends with all of them.
+  Known gap: a holder Nova has never gives way, so the two can still wait on
+  each other. Server A (older, not booted) holds V1 and waits on V2, held by
+  booted Server B; the user then adds V1 to B. Neither claim moves, and both
+  show "held by another server" until the user removes one of the requests.
+  Before this change B's update was refused with a 422.
+  Known gap: `ServerExists` can read "not in Nova" just before the holder's
+  create POST. The claim then moves to the older asker, and the newer server
+  boots without the volume; it then shows "held by another server", like a
+  booted server that had a held volume added. Closing it needs a stored
+  "create sent" mark, which was rejected.
+- The grant reads only the Volume and the askers' age and name, never a Server's
+  condition. It sits before the server-condition check in the claimed path:
+  `serverFailed` treats an Errored Server as failed, so a grant that waited on
+  the condition could never let a failed Server recover. Servers being deleted
+  are not granted a claim.
+- A claim whose Server is gone or no longer asks is torn down and released.
+- Each asking Server that is not the holder gets a row in `Server.Status.Volumes`
+  ("volume V is held by another server", or waiting to be claimed). The row is
+  removed when the Server stops asking. The row for a Volume has one writer:
+  this Volume's pass. The server's create preconditions only run for a server
+  Nova does not have, so this row is the report after that.
 
 ## Cross-Package Context
 

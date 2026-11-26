@@ -37,7 +37,6 @@ import (
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 type createV2Saga struct {
@@ -49,7 +48,6 @@ type createV2Saga struct {
 	organizationID identityids.OrganizationID
 	projectID      identityids.ProjectID
 	server         *regionv1.Server
-	volumes        map[string]*regionv1.Volume
 }
 
 // resolveScope finds the project the server is created in.  The create is
@@ -87,14 +85,7 @@ func (s *createV2Saga) validate(ctx context.Context) error {
 		return err
 	}
 
-	volumes, err := validateVolumes(ctx, s.client, s.network, s.request.Spec.FlavorId.String(), s.request.Spec.Volumes, nil)
-	if err != nil {
-		return err
-	}
-
-	s.volumes = volumes
-
-	return nil
+	return validateVolumes(ctx, s.client, s.network, s.request.Spec.FlavorId.String(), s.request.Spec.Volumes)
 }
 
 func (s *createV2Saga) generate(ctx context.Context) error {
@@ -128,16 +119,8 @@ func (s *createV2Saga) create(ctx context.Context) error {
 	return nil
 }
 
-func (s *createV2Saga) claim(ctx context.Context) error {
-	return setClaims(ctx, s.client, s.volumes, s.server.Name)
-}
-
-func (s *createV2Saga) release(ctx context.Context) error {
-	return setClaims(ctx, s.client, s.volumes, "")
-}
-
-// Actions claim Volumes before persisting Server intent. A failed final Server
-// write compensates the claims, but has no Server compensation of its own.
+// Actions only record the Volumes the Server wants. The Volume controller is the
+// only writer of claims; see the README's Volume claims section.
 func (s *createV2Saga) Actions() []saga.Action {
 	return []saga.Action{
 		saga.NewAction("resolve scope", s.resolveScope, nil),
@@ -145,7 +128,6 @@ func (s *createV2Saga) Actions() []saga.Action {
 		saga.NewAction("resolve network", s.resolveNetwork, nil),
 		saga.NewAction("validate request", s.validate, nil),
 		saga.NewAction("generate server", s.generate, nil),
-		saga.NewAction("claim volumes", s.claim, s.release),
 		saga.NewAction("create server", s.create, nil),
 	}
 }
@@ -155,13 +137,11 @@ type updateV2Saga struct {
 	serverID regionids.ServerID
 	request  *openapi.ServerV2Update
 
-	current         *regionv1.Server
-	network         *regionv1.Network
-	organizationID  identityids.OrganizationID
-	projectID       identityids.ProjectID
-	updated         *regionv1.Server
-	volumesToRepair map[string]*regionv1.Volume
-	volumesToAdd    map[string]*regionv1.Volume
+	current        *regionv1.Server
+	network        *regionv1.Network
+	organizationID identityids.OrganizationID
+	projectID      identityids.ProjectID
+	updated        *regionv1.Server
 }
 
 // getCurrent loads the server and authorizes the update on it.
@@ -211,29 +191,7 @@ func (s *updateV2Saga) validate(ctx context.Context) error {
 		return nil
 	}
 
-	volumes, err := validateVolumes(ctx, s.client, s.network, s.request.Spec.FlavorId.String(), s.request.Spec.Volumes, s.current)
-	if err != nil {
-		return err
-	}
-
-	s.volumesToRepair = map[string]*regionv1.Volume{}
-	// Existing Server intent makes a missing claim safe to repair before update.
-	for _, id := range volumeIDs(s.current.Spec.Volumes) {
-		volume, ok := volumes[id]
-		if !ok {
-			continue
-		}
-
-		if volume.Spec.ClaimRef == nil {
-			s.volumesToRepair[id] = volume
-		}
-
-		delete(volumes, id)
-	}
-
-	s.volumesToAdd = volumes
-
-	return nil
+	return validateVolumes(ctx, s.client, s.network, s.request.Spec.FlavorId.String(), s.request.Spec.Volumes)
 }
 
 func (s *updateV2Saga) generate(ctx context.Context) error {
@@ -254,22 +212,6 @@ func (s *updateV2Saga) generate(ctx context.Context) error {
 	return nil
 }
 
-func (s *updateV2Saga) repairClaims(ctx context.Context) error {
-	return setClaims(ctx, s.client, s.volumesToRepair, s.current.Name)
-}
-
-func (s *updateV2Saga) releaseRepairedClaims(ctx context.Context) error {
-	return setClaims(ctx, s.client, s.volumesToRepair, "")
-}
-
-func (s *updateV2Saga) claimAdded(ctx context.Context) error {
-	return setClaims(ctx, s.client, s.volumesToAdd, s.current.Name)
-}
-
-func (s *updateV2Saga) releaseAddedClaims(ctx context.Context) error {
-	return setClaims(ctx, s.client, s.volumesToAdd, "")
-}
-
 func (s *updateV2Saga) update(ctx context.Context) error {
 	if err := s.client.Client.Client.Patch(ctx, s.updated, client.MergeFromWithOptions(s.current, &client.MergeFromWithOptimisticLock{})); err != nil {
 		if kerrors.IsConflict(err) {
@@ -282,9 +224,8 @@ func (s *updateV2Saga) update(ctx context.Context) error {
 	return nil
 }
 
-// Actions claim new Volumes before the terminal Server patch. Claims repairing
-// existing intent can reconcile immediately.
-// A failed final Server write compensates both kinds of claim.
+// Actions only record the Volumes the Server wants; the Volume controller owns
+// claims. See the README's Volume claims section.
 func (s *updateV2Saga) Actions() []saga.Action {
 	return []saga.Action{
 		saga.NewAction("get and authorize server", s.getCurrent, nil),
@@ -293,85 +234,58 @@ func (s *updateV2Saga) Actions() []saga.Action {
 		saga.NewAction("resolve network", s.resolveNetwork, nil),
 		saga.NewAction("validate request", s.validate, nil),
 		saga.NewAction("generate server", s.generate, nil),
-		saga.NewAction("repair missing volume claims", s.repairClaims, s.releaseRepairedClaims),
-		saga.NewAction("claim added volumes", s.claimAdded, s.releaseAddedClaims),
 		saga.NewAction("update server", s.update, nil),
 	}
 }
 
-func volumeIDs(volumes []regionv1.ServerVolumeSpec) []string {
-	ids := make([]string, len(volumes))
-
-	for i := range volumes {
-		ids[i] = volumes[i].ID
-	}
-
-	return ids
-}
-
-func validateVolumes(ctx context.Context, c *ClientV2, network *regionv1.Network, flavorID string, requested *openapi.ServerV2VolumeList, current *regionv1.Server) (map[string]*regionv1.Volume, error) {
-	volumes := map[string]*regionv1.Volume{}
-
+func validateVolumes(ctx context.Context, c *ClientV2, network *regionv1.Network, flavorID string, requested *openapi.ServerV2VolumeList) error {
 	if requested == nil || len(*requested) == 0 {
-		return volumes, nil
+		return nil
 	}
 
 	region := &regionv1.Region{}
 	if err := c.Client.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: network.Labels[constants.RegionLabel]}, region); err != nil {
-		return nil, fmt.Errorf("%w: unable to lookup region", err)
+		return fmt.Errorf("%w: unable to lookup region", err)
 	}
+
+	seen := map[string]struct{}{}
 
 	for _, id := range *requested {
 		key := id.String()
 
-		if _, ok := volumes[key]; ok {
-			return nil, errors.HTTPUnprocessableContent("volumes must not contain duplicate IDs")
+		if _, ok := seen[key]; ok {
+			return errors.HTTPUnprocessableContent("volumes must not contain duplicate IDs")
 		}
 
-		volume, err := validateVolume(ctx, c, network, region, flavorID, key, current)
-		if err != nil {
-			return nil, err
-		}
+		seen[key] = struct{}{}
 
-		volumes[key] = volume
+		if err := validateVolume(ctx, c, network, region, flavorID, key); err != nil {
+			return err
+		}
 	}
 
-	return volumes, nil
+	return nil
 }
 
-func validateVolume(ctx context.Context, c *ClientV2, network *regionv1.Network, region *regionv1.Region, flavorID, volumeID string, current *regionv1.Server) (*regionv1.Volume, error) {
+// validateVolume checks the request itself. Whether another Server holds the
+// Volume is not checked: the Server waits for the claim, see the README.
+func validateVolume(ctx context.Context, c *ClientV2, network *regionv1.Network, region *regionv1.Region, flavorID, volumeID string) error {
 	resource, err := volume.New(c.Client.ClientArgs).GetV2Raw(ctx, volumeID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	if resource.DeletionTimestamp != nil {
-		return nil, errors.HTTPUnprocessableContent("volume is being deleted")
+		return errors.HTTPUnprocessableContent("volume is being deleted")
 	}
 
 	for _, label := range []string{constants.RegionLabel, constants.IdentityLabel, coreconstants.OrganizationLabel, coreconstants.ProjectLabel} {
 		if resource.Labels[label] != network.Labels[label] {
-			return nil, errors.HTTPUnprocessableContent("volume must have the same Region, Identity, organization, and project as the Server")
+			return errors.HTTPUnprocessableContent("volume must have the same Region, Identity, organization, and project as the Server")
 		}
 	}
 
-	if claim := resource.Spec.ClaimRef; claim != nil {
-		if current == nil || claim.ID != current.Name {
-			return nil, errors.HTTPUnprocessableContent("volume is already claimed by another server")
-		}
-
-		// A same-Server claim without persisted intent belongs to another update.
-		// Do not let this request compensate a claim it did not acquire.
-		if !slices.Contains(volumeIDs(current.Spec.Volumes), volumeID) {
-			return nil, errors.HTTPConflict()
-		}
-	}
-
-	if err := validateVolumeClassFlavor(region, resource.Spec.VolumeClassID, flavorID); err != nil {
-		return nil, err
-	}
-
-	return resource, nil
+	return validateVolumeClassFlavor(region, resource.Spec.VolumeClassID, flavorID)
 }
 
 func validateVolumeClassFlavor(region *regionv1.Region, volumeClassID, flavorID string) error {
@@ -394,38 +308,4 @@ func validateVolumeClassFlavor(region *regionv1.Region, volumeClassID, flavorID 
 	}
 
 	return errors.HTTPUnprocessableContent(fmt.Sprintf("volume class %q is not defined in the region", volumeClassID))
-}
-
-func setClaims(ctx context.Context, c *ClientV2, volumes map[string]*regionv1.Volume, serverID string) error {
-	changed := make([]struct{ before, after *regionv1.Volume }, 0, len(volumes))
-
-	for _, volume := range volumes {
-		before := volume.DeepCopy()
-		after := volume.DeepCopy()
-
-		if serverID == "" {
-			after.Spec.ClaimRef = nil
-		} else {
-			after.Spec.ClaimRef = &regionv1.VolumeClaimRef{Kind: regionv1.VolumeClaimKindServer, ID: serverID}
-		}
-
-		if err := c.Client.Client.Patch(ctx, after, client.MergeFromWithOptions(before, &client.MergeFromWithOptimisticLock{})); err != nil {
-			for _, change := range slices.Backward(changed) {
-				if rollbackErr := c.Client.Client.Patch(ctx, change.before, client.MergeFromWithOptions(change.after, &client.MergeFromWithOptimisticLock{})); rollbackErr != nil {
-					log.FromContext(ctx).Error(rollbackErr, "failed to roll back volume claim", "volume", change.before.Name)
-				}
-			}
-
-			if kerrors.IsConflict(err) {
-				return errors.HTTPConflict().WithError(err)
-			}
-
-			return fmt.Errorf("%w: unable to update volume claim", err)
-		}
-
-		changed = append(changed, struct{ before, after *regionv1.Volume }{before, after})
-		*volume = *after
-	}
-
-	return nil
 }

@@ -1050,6 +1050,12 @@ lists only when none is kept. A server it misses is waited for one poll, not
 created; the create itself is guarded by `GetServer`'s fresh not-found. A token
 with no project reports not known without listing.
 
+`ServerExists` is the volume controller's check before it moves a claim off a
+holder: `GetServer`'s read, so not-found comes only from a list opened after the
+call, and it retires nothing, unlike `UpdateServerState`. A server found in a
+kept list reads as present, which can only keep a claim; any other error is
+returned, never read as absent.
+
 A not-found retires nothing: a server missing for good costs one list per read
 of it, and the rest of its project keeps the kept list. Lists are per project,
 not per credential, because a pinned server is created with the Region admin

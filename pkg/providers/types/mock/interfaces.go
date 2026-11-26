@@ -596,6 +596,21 @@ func (mr *MockServerMockRecorder) RebootServer(ctx, identity, server, hard any) 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RebootServer", reflect.TypeOf((*MockServer)(nil).RebootServer), ctx, identity, server, hard)
 }
 
+// ServerExists mocks base method.
+func (m *MockServer) ServerExists(ctx context.Context, identity *v1alpha1.Identity, server *v1alpha1.Server) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ServerExists", ctx, identity, server)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ServerExists indicates an expected call of ServerExists.
+func (mr *MockServerMockRecorder) ServerExists(ctx, identity, server any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ServerExists", reflect.TypeOf((*MockServer)(nil).ServerExists), ctx, identity, server)
+}
+
 // ServerKnown mocks base method.
 func (m *MockServer) ServerKnown(ctx context.Context, identity *v1alpha1.Identity, server *v1alpha1.Server) (bool, error) {
 	m.ctrl.T.Helper()
@@ -1209,6 +1224,21 @@ func (m *MockProvider) Region(ctx context.Context) (*v1alpha1.Region, error) {
 func (mr *MockProviderMockRecorder) Region(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Region", reflect.TypeOf((*MockProvider)(nil).Region), ctx)
+}
+
+// ServerExists mocks base method.
+func (m *MockProvider) ServerExists(ctx context.Context, identity *v1alpha1.Identity, server *v1alpha1.Server) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ServerExists", ctx, identity, server)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ServerExists indicates an expected call of ServerExists.
+func (mr *MockProviderMockRecorder) ServerExists(ctx, identity, server any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ServerExists", reflect.TypeOf((*MockProvider)(nil).ServerExists), ctx, identity, server)
 }
 
 // ServerKnown mocks base method.

@@ -281,6 +281,19 @@ func TestProvisionReportsAFailedImageWhenNovaHasNoServer(t *testing.T) {
 	require.Contains(t, perr.Message(), "has failed; select a different image")
 }
 
+// TestProvisionReportsAGoneVolumeWhenNovaHasNoServer pins that a volume that no
+// longer exists stays terminal when the provider's list has no server.
+func TestProvisionReportsAGoneVolumeWhenNovaHasNoServer(t *testing.T) {
+	t.Parallel()
+
+	server := testProvisionServer()
+	server.Spec.Volumes = []regionv1.ServerVolumeSpec{{ID: "gone-volume"}}
+
+	err := provisionWithKnown(t, server, false, nil, nil)
+
+	require.ErrorIs(t, err, provisioners.ErrTerminal)
+}
+
 // TestProvisionPreconditionsReportAFailedImageToTheProvider pins that the check
 // handed to the provider returns the image verdict as it is.
 func TestProvisionPreconditionsReportAFailedImageToTheProvider(t *testing.T) {
@@ -297,6 +310,34 @@ func TestProvisionPreconditionsReportAFailedImageToTheProvider(t *testing.T) {
 			})
 	})
 	require.ErrorIs(t, err, provisioners.ErrUserActionRequired)
+}
+
+// TestProvisionCarriesOnPastAHeldVolumeWhenNovaHasTheServer pins that a volume
+// another server holds is no reason to stop a server Nova already has.
+func TestProvisionCarriesOnPastAHeldVolumeWhenNovaHasTheServer(t *testing.T) {
+	t.Parallel()
+
+	server := testProvisionServer()
+	server.Spec.Volumes = []regionv1.ServerVolumeSpec{{ID: "volume-1"}}
+
+	held := &regionv1.Volume{}
+	held.Name = "volume-1"
+	held.Namespace = server.Namespace
+	held.Spec.ClaimRef = &regionv1.VolumeClaimRef{Kind: regionv1.VolumeClaimKindServer, ID: "another-server"}
+
+	ctrl := gomock.NewController(t)
+
+	provider := mocktypes.NewMockProvider(ctrl)
+	provider.EXPECT().ServerKnown(gomock.Any(), gomock.Any(), server).Return(true, nil)
+	provider.EXPECT().CreateServer(gomock.Any(), gomock.Any(), server, gomock.Any()).Return(types.ServerCreateResult{PortConverged: true}, nil)
+
+	providers := mockproviders.NewMockProviders(ctrl)
+	providers.EXPECT().LookupCloud(testRegionID).Return(provider, nil)
+
+	cli := testProvisionClient(t, server, held, testProvisionIdentity())
+
+	prov := serverprovisioner.NewForTest(server, providers, nil)
+	require.NoError(t, prov.Provision(coreclient.NewContext(t.Context(), cli)))
 }
 
 // TestProvisionEmitsWhatThePassObserved pins that the pass diffs the status it

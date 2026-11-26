@@ -904,9 +904,9 @@ type VolumeSpec struct {
 	VolumeClassID string `json:"volumeClassID"`
 	// Size is the requested volume capacity.
 	Size resource.Quantity `json:"size"`
-	// ClaimRef is an internal handler-owned reservation that exclusively binds
-	// this volume attachment to a Server. Unset means the volume is available for
-	// claiming.
+	// ClaimRef is an internal controller-owned reservation that exclusively binds
+	// this volume attachment to a Server. Only the Volume controller writes it.
+	// Unset means the volume is available for claiming.
 	ClaimRef *VolumeClaimRef `json:"claimRef,omitempty"`
 }
 

@@ -3875,6 +3875,26 @@ func (p *Provider) ServerKnown(ctx context.Context, identity *unikornv1.Identity
 	return compute.ServerKnown(ctx, server)
 }
 
+// ServerExists implements types.Provider: GetServer's read, whose not-found only
+// a list opened after the call can give, and which retires nothing.  Other errors
+// are returned, never read as absence.
+func (p *Provider) ServerExists(ctx context.Context, identity *unikornv1.Identity, server *unikornv1.Server) (bool, error) {
+	compute, err := p.computeFromServicePrincipal(ctx, identity)
+	if err != nil {
+		return false, err
+	}
+
+	if _, err := compute.GetServer(ctx, server); err != nil {
+		if errors.Is(err, coreerrors.ErrResourceNotFound) {
+			return false, nil
+		}
+
+		return false, err
+	}
+
+	return true, nil
+}
+
 // UpdateServerState checks a server's state and modifies the resource in place.
 func (p *Provider) UpdateServerState(ctx context.Context, identity *unikornv1.Identity, server *unikornv1.Server) error {
 	compute, err := p.computeFromServicePrincipal(ctx, identity)

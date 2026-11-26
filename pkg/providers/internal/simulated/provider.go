@@ -533,6 +533,11 @@ func (p *Provider) ServerKnown(_ context.Context, _ *unikornv1.Identity, _ *unik
 	return false, nil
 }
 
+// ServerExists is always false for the same reason.
+func (p *Provider) ServerExists(_ context.Context, _ *unikornv1.Identity, _ *unikornv1.Server) (bool, error) {
+	return false, nil
+}
+
 func (p *Provider) AttachVolume(_ context.Context, _ *unikornv1.Identity, _ *unikornv1.Server, _ *unikornv1.Volume) (*types.ServerVolumeAttachment, error) {
 	return nil, unsupported("AttachVolume")
 }

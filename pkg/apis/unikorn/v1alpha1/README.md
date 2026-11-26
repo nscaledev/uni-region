@@ -183,9 +183,9 @@ stored objects rely on for linkage, migration, and operational coordination.
   `Volume` does not define a per-network name uniqueness key; its resource ID
   follows the platform's normal UUID v4 identity pattern, while mutable display
   names live in standard metadata labels. `Volume.Spec.ClaimRef` is internal
-  coordination state that records the exclusive Server reservation. The Server
-  handler creates and compensates claims, while the Volume controller releases
-  them after provider teardown. Its ID must be non-empty, and a nil claim means
+  coordination state that records the exclusive Server reservation. It is
+  controller-owned: only the Volume controller writes it, granting it to the
+  oldest Server asking for the Volume and releasing it after provider teardown. Its ID must be non-empty, and a nil claim means
   the Volume is available for claiming. `Server` is the current supported claim
   kind. `Server.Status.Volumes` projects
   attachment progress, optional provider device, and a safe message.
@@ -216,10 +216,10 @@ stored objects rely on for linkage, migration, and operational coordination.
   server-created volume templates are deliberately excluded from the first
   implementation. `Server.Status.Volumes` is keyed by the same Volume ID and
   reports per-volume attachment reconciliation state and the observed guest
-  device name. The Server handler owns attachment intent and claim
-  creation/compensation. The Volume controller owns reference placement,
-  provider attachment and detachment, status projection, and claim release
-  after teardown. The OpenStack provider realizes the attachment lifecycle
+  device name. The Server handler owns attachment intent only. The Volume
+  controller owns claims, reference placement, provider attachment and
+  detachment, status projection (a waiting row for each Server that asks for a
+  Volume another Server holds), and claim release after teardown. The OpenStack provider realizes the attachment lifecycle
   through Nova and Cinder. The v2 Server read projects both desired Volume
   intent and stored attachment status.
 - The `Network -> Volume` graph edge is declared as containment for future
