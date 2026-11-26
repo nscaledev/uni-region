@@ -288,6 +288,9 @@ func TestProvision_ProviderCreateRetryDeleteYields(t *testing.T) {
 	requireNoEvent(t, recorder)
 
 	// The reset gate must block the next create, without another delete/reset.
+	// Nova no longer has the server, so the unmet gate is a wait.
+	provider.EXPECT().ServerKnown(gomock.Any(), gomock.Any(), server).Return(false, nil)
+
 	prov = retryProvisioner(t, server, nil, provider, recorder)
 	require.ErrorIs(t, prov.Provision(coreclient.NewContext(t.Context(), cli)), provisioners.ErrYield)
 	require.Equal(t, int32(1), server.Status.ProviderCreateFailures)

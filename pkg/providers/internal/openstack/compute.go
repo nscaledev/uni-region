@@ -307,11 +307,7 @@ func (c *ComputeClient) GetServer(ctx context.Context, server *unikornv1.Server)
 	_, span := traceStart(ctx, "GET /compute/v2/servers")
 	defer span.End()
 
-	name := server.Labels[coreconstants.NameLabel]
-
-	match := func(x *servers.Server) bool {
-		return x.Name == name
-	}
+	match := serverNamed(server)
 
 	// The fault may be empty on a listed ERROR server (Nova up to 2025.2 can
 	// omit it from a list response); the consumer that wants it fetches it via

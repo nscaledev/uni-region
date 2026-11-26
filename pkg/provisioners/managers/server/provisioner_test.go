@@ -18,6 +18,7 @@ package server_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -120,24 +121,6 @@ func testProvisionClientWithInterceptor(t *testing.T, funcs interceptor.Funcs, o
 		Build()
 }
 
-func TestProvisionProviderCreateGateRemaining(t *testing.T) {
-	t.Parallel()
-
-	ctrl := gomock.NewController(t)
-
-	provider := mocktypes.NewMockProvider(ctrl)
-
-	providers := mockproviders.NewMockProviders(ctrl)
-	providers.EXPECT().LookupCloud(testRegionID).Return(provider, nil)
-
-	server := testProvisionServer(withProviderCreateGate(""))
-	cli := testProvisionClient(t, server, testProvisionIdentity())
-
-	prov := serverprovisioner.NewForTest(server, providers, nil)
-	err := prov.Provision(coreclient.NewContext(t.Context(), cli))
-	require.ErrorIs(t, err, provisioners.ErrYield)
-}
-
 func TestProvisionProviderCreateGateSatisfied(t *testing.T) {
 	t.Parallel()
 
@@ -179,6 +162,89 @@ func TestProvisionSkipsTheGateOnceBooted(t *testing.T) {
 
 	prov := serverprovisioner.NewForTest(server, providers, nil)
 	require.NoError(t, prov.Provision(coreclient.NewContext(t.Context(), cli)))
+}
+
+// provisionWithKnown runs a pass on a server with an unmet gate, with the
+// provider's kept list answering known.
+func provisionWithKnown(t *testing.T, server *regionv1.Server, known bool, lookupErr error, expect func(*mocktypes.MockProvider)) error {
+	t.Helper()
+
+	ctrl := gomock.NewController(t)
+
+	provider := mocktypes.NewMockProvider(ctrl)
+	provider.EXPECT().ServerKnown(gomock.Any(), gomock.Any(), server).Return(known, lookupErr)
+
+	if expect != nil {
+		expect(provider)
+	}
+
+	providers := mockproviders.NewMockProviders(ctrl)
+	providers.EXPECT().LookupCloud(testRegionID).Return(provider, nil)
+
+	cli := testProvisionClient(t, server, testProvisionIdentity())
+
+	prov := serverprovisioner.NewForTest(server, providers, nil)
+
+	return prov.Provision(coreclient.NewContext(t.Context(), cli))
+}
+
+// TestProvisionCarriesOnWhenNovaHasTheServer pins that a failed precondition is
+// ignored for a server the provider's kept list has: a create is not repeated,
+// so the build, and a failed create awaiting its retry, must reach the provider.
+func TestProvisionCarriesOnWhenNovaHasTheServer(t *testing.T) {
+	t.Parallel()
+
+	server := testProvisionServer(withProviderCreateGate(""))
+
+	err := provisionWithKnown(t, server, true, nil, func(provider *mocktypes.MockProvider) {
+		provider.EXPECT().CreateServer(gomock.Any(), gomock.Any(), server, gomock.Any()).Return(types.ServerCreateResult{PortConverged: true}, nil)
+	})
+	require.NoError(t, err)
+}
+
+// TestProvisionWaitsWhenNovaHasNoServer pins that the unmet gate holds a server
+// the list does not have, and that a stored ScheduledAt is not taken for Nova
+// having it: only the provider's list says so.
+func TestProvisionWaitsWhenNovaHasNoServer(t *testing.T) {
+	t.Parallel()
+
+	server := testProvisionServer(withProviderCreateGate(""))
+	server.Status.ScheduledAt = &metav1.Time{Time: time.Now()}
+
+	err := provisionWithKnown(t, server, false, nil, nil)
+	require.ErrorIs(t, err, provisioners.ErrYield)
+}
+
+// TestProvisionReturnsALookupError pins that a list that cannot be read is
+// neither a wait nor a pass.
+var errLookup = errors.New("nova is down")
+
+func TestProvisionReturnsALookupError(t *testing.T) {
+	t.Parallel()
+
+	server := testProvisionServer(withProviderCreateGate(""))
+
+	err := provisionWithKnown(t, server, true, errLookup, nil)
+	require.ErrorIs(t, err, errLookup)
+}
+
+// TestProvisionPassesThePreconditionsToTheProvider pins that the provider is
+// given the same check to run before it creates, and that what it returns is
+// the check's own error: a yield stays a yield.
+func TestProvisionPassesThePreconditionsToTheProvider(t *testing.T) {
+	t.Parallel()
+
+	server := testProvisionServer(withProviderCreateGate(""))
+
+	err := provisionWithKnown(t, server, true, nil, func(provider *mocktypes.MockProvider) {
+		provider.EXPECT().CreateServer(gomock.Any(), gomock.Any(), server, gomock.Any()).DoAndReturn(
+			func(ctx context.Context, _ *regionv1.Identity, _ *regionv1.Server, options *types.ServerCreateOptions) (types.ServerCreateResult, error) {
+				require.NotNil(t, options.CreatePreconditions)
+
+				return types.ServerCreateResult{}, options.CreatePreconditions(ctx)
+			})
+	})
+	require.ErrorIs(t, err, provisioners.ErrYield)
 }
 
 // TestProvisionEmitsWhatThePassObserved pins that the pass diffs the status it

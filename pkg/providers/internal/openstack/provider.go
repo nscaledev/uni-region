@@ -3468,6 +3468,16 @@ func (p *Provider) reconcileServerForCreate(ctx context.Context, client ServerIn
 	return err
 }
 
+// checkCreatePreconditions runs the server provisioner's check, if it gave one,
+// for a server Nova does not have: a server it has is converged, not created.
+func checkCreatePreconditions(ctx context.Context, found *servers.Server, options *types.ServerCreateOptions) error {
+	if found != nil || options == nil || options.CreatePreconditions == nil {
+		return nil
+	}
+
+	return options.CreatePreconditions(ctx)
+}
+
 // createServer reads and projects the server, reconciles its port and floating
 // IP (both write status onto the caller's server), then runs the image rows on a
 // found server or creates a missing one via the augmented copy. The result
@@ -3485,6 +3495,13 @@ func (p *Provider) createServer(ctx context.Context, networking NetworkingInterf
 	// server would result.
 	openstackServer, err := p.observeServer(ctx, identity, server, compute, p.baremetalForPhase)
 	if err != nil && !errors.Is(err, coreerrors.ErrResourceNotFound) {
+		return result, err
+	}
+
+	// The authority on whether a create may start: before the port, the floating
+	// IP or the placement preflight, so a failing precondition leaves no trace in
+	// the cloud.  Only for a server Nova has not got; one it has is converged.
+	if err := checkCreatePreconditions(ctx, openstackServer, options); err != nil {
 		return result, err
 	}
 
@@ -3783,6 +3800,17 @@ func (p *Provider) StopServer(ctx context.Context, identity *unikornv1.Identity,
 	}
 
 	return nil
+}
+
+// ServerKnown implements types.Provider: whether the project's kept server list
+// has the server, read through the same list as GetServer.
+func (p *Provider) ServerKnown(ctx context.Context, identity *unikornv1.Identity, server *unikornv1.Server) (bool, error) {
+	compute, err := p.computeFromServicePrincipal(ctx, identity)
+	if err != nil {
+		return false, err
+	}
+
+	return compute.ServerKnown(ctx, server)
 }
 
 // UpdateServerState checks a server's state and modifies the resource in place.

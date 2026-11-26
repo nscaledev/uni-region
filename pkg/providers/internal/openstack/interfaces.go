@@ -216,6 +216,9 @@ type ComputeInterface interface {
 	VolumeAttachmentInterface
 	// RetireServerLists makes the project's next server read ask the cloud.
 	RetireServerLists()
+	// ServerKnown reports whether the project has the server, from a kept server
+	// list if one is recent enough, never forcing a fresh one.
+	ServerKnown(ctx context.Context, server *unikornv1.Server) (bool, error)
 }
 
 type PlacementInterface interface {
