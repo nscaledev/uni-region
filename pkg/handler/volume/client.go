@@ -415,6 +415,32 @@ func (c *Client) UpdateV2(ctx context.Context, volumeID regionids.VolumeID, requ
 	return convertV2(updated)
 }
 
+// askedFor reports whether any Server in the Volume's organization and project
+// lists the Volume in its spec, claimed or not. Listed by those labels, so the
+// cost follows the project, not every Server in the namespace. See the README's
+// delete section.
+func (c *Client) askedFor(ctx context.Context, volume *regionv1.Volume) (bool, error) {
+	servers := &regionv1.ServerList{}
+
+	options := &client.ListOptions{
+		Namespace: c.Namespace,
+		LabelSelector: labels.SelectorFromSet(labels.Set{
+			coreconstants.OrganizationLabel: volume.Labels[coreconstants.OrganizationLabel],
+			coreconstants.ProjectLabel:      volume.Labels[coreconstants.ProjectLabel],
+		}),
+	}
+
+	if err := c.Client.List(ctx, servers, options); err != nil {
+		return false, fmt.Errorf("%w: unable to list servers", err)
+	}
+
+	return slices.ContainsFunc(servers.Items, func(server regionv1.Server) bool {
+		return slices.ContainsFunc(server.Spec.Volumes, func(spec regionv1.ServerVolumeSpec) bool {
+			return spec.ID == volume.Name
+		})
+	}), nil
+}
+
 // DeleteV2 deletes an unattached v2 Volume.
 func (c *Client) DeleteV2(ctx context.Context, volumeID regionids.VolumeID) error {
 	return c.RetryConflictOnce(func() error {
@@ -432,12 +458,19 @@ func (c *Client) deleteV2(ctx context.Context, volumeID regionids.VolumeID) erro
 		return nil
 	}
 
-	if resource.Spec.ClaimRef != nil || len(manager.GetResourceReferences(resource)) != 0 {
-		return errors.HTTPForbidden("volume is attached and must be detached before deletion")
+	asked, err := c.askedFor(ctx, resource)
+	if err != nil {
+		return err
 	}
 
-	// Preconditions turn a write landing between the read and the delete into
-	// a conflict, so the guard above is re-run against a fresh copy.
+	if asked || resource.Spec.ClaimRef != nil || len(manager.GetResourceReferences(resource)) != 0 {
+		return errors.HTTPForbidden("volume is in use by a server and must be removed from it before deletion")
+	}
+
+	// The preconditions guard the Volume only: a write to it between the read
+	// and the delete is a conflict. A server create or update landing after the
+	// askedFor list is not caught. A server not yet created then reports the
+	// volume gone (DependencyNotFound); a booted server's update is not reported.
 	preconditions := client.Preconditions{
 		UID:             ptr.To(resource.UID),
 		ResourceVersion: ptr.To(resource.ResourceVersion),

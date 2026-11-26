@@ -100,6 +100,7 @@ func testClientBuilder(t *testing.T, objects ...client.Object) *fake.ClientBuild
 
 	restMapper := apimeta.NewDefaultRESTMapper([]schema.GroupVersion{regionv1.SchemeGroupVersion})
 	restMapper.Add(regionv1.SchemeGroupVersion.WithKind("Volume"), apimeta.RESTScopeNamespace)
+	restMapper.Add(regionv1.SchemeGroupVersion.WithKind("Server"), apimeta.RESTScopeNamespace)
 
 	return fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(restMapper).WithObjects(objects...)
 }
@@ -510,10 +511,47 @@ func TestDeleteV2RejectsAttachedVolumes(t *testing.T) {
 
 			err := volumeClient.DeleteV2(testContext(t, identityapi.Read, identityapi.Delete), idstest.MustParseVolumeID(testVolumeID))
 			require.True(t, coreerrors.IsForbidden(err))
-			require.EqualError(t, err, "volume is attached and must be detached before deletion")
+			require.EqualError(t, err, "volume is in use by a server and must be removed from it before deletion")
 			require.NoError(t, cli.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: testVolumeID}, &regionv1.Volume{}))
 		})
 	}
+}
+
+func testAskingServer(projectID string) *regionv1.Server {
+	return &regionv1.Server{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      testServerID,
+			Namespace: testNamespace,
+			Labels: map[string]string{
+				coreconstants.OrganizationLabel: testOrganizationID,
+				coreconstants.ProjectLabel:      projectID,
+			},
+		},
+		Spec: regionv1.ServerSpec{Volumes: []regionv1.ServerVolumeSpec{{ID: testVolumeID}}},
+	}
+}
+
+// A Server that lists the Volume in its spec blocks deletion even before the
+// Volume controller has claimed it for the Server.
+func TestDeleteV2RejectsVolumeAServerAsksFor(t *testing.T) {
+	t.Parallel()
+
+	volumeClient, cli := testClient(t, testVolume("alpha"), testAskingServer(testProjectID))
+
+	err := volumeClient.DeleteV2(testContext(t, identityapi.Read, identityapi.Delete), idstest.MustParseVolumeID(testVolumeID))
+	require.True(t, coreerrors.IsForbidden(err))
+	require.EqualError(t, err, "volume is in use by a server and must be removed from it before deletion")
+	require.NoError(t, cli.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: testVolumeID}, &regionv1.Volume{}))
+}
+
+// The guard lists the Volume's project, not the namespace, so what it costs
+// follows the project: a Server in another project is not read.
+func TestDeleteV2OnlyListsTheVolumesProjectForAskers(t *testing.T) {
+	t.Parallel()
+
+	volumeClient, _ := testClient(t, testVolume("alpha"), testAskingServer("88888888-8888-4888-a888-888888888888"))
+
+	require.NoError(t, volumeClient.DeleteV2(testContext(t, identityapi.Read, identityapi.Delete), idstest.MustParseVolumeID(testVolumeID)))
 }
 
 func TestCreateV2RequiresCreatePermission(t *testing.T) {

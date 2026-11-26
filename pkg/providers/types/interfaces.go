@@ -131,6 +131,14 @@ type Server interface {
 	// missing one MAY have been created since the list. The server provisioner
 	// only uses it to decide a precondition failure is a wait.
 	ServerKnown(ctx context.Context, identity *unikornv1.Identity, server *unikornv1.Server) (bool, error)
+	// ServerExists reports whether the provider's project has the server, read
+	// afresh: only a read begun after the call may say it does not, so a false
+	// is certain. It MUST NOT retire the provider's kept lists, as
+	// UpdateServerState does, and an unclear or failed read MUST be an error,
+	// never false. A found server MAY come from a list a minute old, which can
+	// only make a gone server read as present. The volume controller moves a
+	// claim off a holder only on false.
+	ServerExists(ctx context.Context, identity *unikornv1.Identity, server *unikornv1.Server) (bool, error)
 	// UpdateServerState checks a server's state and modifies the resource in place.
 	// Implementations MUST return ErrResourceNotFound when the provider server is
 	// absent: the server provisioner's create-retry "confirmed gone" gate depends

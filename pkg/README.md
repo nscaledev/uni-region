@@ -28,8 +28,10 @@ The useful way to read it is not as a directory tree, but as one system:
   public v2 Volume lifecycle contract and core CRUD handlers are published;
   creation allocates requested capacity through Identity before persisting the
   Volume. Its persisted model reserves one Server attachment through the
-  internal `spec.claimRef`, which the Server handler creates and compensates and
-  the Volume controller releases after provider teardown. Before attachment,
+  internal `spec.claimRef`, which only the Volume controller writes: it grants
+  the claim to the oldest Server asking for the Volume and releases it after
+  provider teardown. The Server handler only records which Volumes a Server
+  wants. Before attachment,
   that controller places its canonical per-Volume reference on the Server; it
   removes the reference after teardown and before releasing the claim. Server
   deletion remains blocked while any such reference exists. Server status projects

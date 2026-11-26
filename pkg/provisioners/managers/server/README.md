@@ -131,6 +131,33 @@ reactivated image passes on the next poll. The fit check lives here, not only in
 the API, because an uploading image reports size 0 and passes the API check. A
 flavor the region no longer offers skips the fit check, as an update does.
 
+### Volume precondition
+
+The create preconditions wait for every Volume the server asks for to be claimed
+by it. Only the Volume controller writes claims, and granting never reads this
+server's condition, so the wait cannot deadlock it. They run only for a server
+Nova does not have; the Volume controller's waiting row on the server is the
+report after that.
+
+| Volume | Result |
+| --- | --- |
+| Claimed by this server | proceed |
+| Claimed by another server | `Recheck(DependencyNotReady, "volume V is held by another server")` |
+| Not yet claimed | `Yield(DependencyNotReady, "waiting for volume V to be claimed")` (10s: the Volume controller claims within seconds) |
+| Gone or being deleted | `Terminal(DependencyNotFound)` |
+
+A server is not guaranteed to have every volume claimed when it boots: the
+Volume controller can move a claim to an older asker just before the holder's
+create is sent, and the newer server then boots without the volume. See the
+Volume controller's
+[Claims](../volume/README.md#claims) section.
+
+A volume held by another server is a Recheck, not `provisioners.DependencyNotReady`:
+only another service can clear the wait, so it is polled at the poll slot, not a
+10s yield. The controller
+reads Volumes from the cache (the server-controller role has list/watch on
+volumes for this).
+
 References to resources the spec no longer names are released when the provider
 reports the port converged (`ServerCreateResult.PortConverged`), and only then:
 a group the spec has just dropped is off the port once it has converged, and may
