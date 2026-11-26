@@ -21,54 +21,13 @@ import (
 	"context"
 	goerrors "errors"
 	"fmt"
-	"slices"
 
 	coreerrors "github.com/unikorn-cloud/core/pkg/errors"
 	"github.com/unikorn-cloud/core/pkg/server/errors"
 	identityids "github.com/unikorn-cloud/identity/pkg/ids"
 	regionids "github.com/unikorn-cloud/region/pkg/ids"
 	"github.com/unikorn-cloud/region/pkg/providers/types"
-
-	"k8s.io/apimachinery/pkg/api/resource"
 )
-
-// validateVirtualization rejects an image whose virtualization type cannot run
-// on the flavor. Unrecognized values fail closed: a value this build does not
-// know about is positive evidence of version skew or bad provider metadata,
-// and this gate fronts a path that ends in root-disk destruction, so it must
-// not pass as universally compatible. An empty value fails open like a missing
-// architecture: the provider surfaces images without the virtualization
-// property (out-of-band Glance uploads, images predating the label) as "", and
-// absence of evidence is not evidence of incompatibility.
-func validateVirtualization(imageVirtualization types.ImageVirtualization, flavorBaremetal bool) error {
-	switch imageVirtualization {
-	case "":
-	case types.Baremetal:
-		if !flavorBaremetal {
-			return errors.HTTPUnprocessableContent("image virtualization is not compatible with the flavor")
-		}
-	case types.Virtualized:
-		if flavorBaremetal {
-			return errors.HTTPUnprocessableContent("image virtualization is not compatible with the flavor")
-		}
-	case types.Any:
-	default:
-		return errors.HTTPUnprocessableContent("image virtualization type is not recognized")
-	}
-
-	return nil
-}
-
-func architectureCompatible(imageArchitecture, flavorArchitecture types.Architecture) bool {
-	// Deliberately fail open on missing metadata: absence of an architecture is
-	// absence of evidence (legitimate for existing images and flavors), unlike an
-	// unrecognized virtualization value which is positive evidence of skew.
-	if imageArchitecture == "" || flavorArchitecture == "" {
-		return true
-	}
-
-	return imageArchitecture == flavorArchitecture
-}
 
 // serverImage returns the provider's image with the given ID, mapping the
 // provider's not-found onto HTTP 404 so a dangling image reference surfaces
@@ -111,28 +70,20 @@ func flavorByID(ctx context.Context, provider types.Provider, flavorID regionids
 		return nil, fmt.Errorf("%w: failed to retrieve flavors from provider", err)
 	}
 
-	index := slices.IndexFunc(flavors, func(flavor types.Flavor) bool {
-		return flavor.ID == flavorID.String()
-	})
-	if index < 0 {
-		return nil, fmt.Errorf("%w: flavor %s is not offered by the region", coreerrors.ErrResourceNotFound, flavorID)
-	}
-
-	return &flavors[index], nil
+	return flavors.ByID(flavorID.String())
 }
 
-// validateImageFlavorCompatibility enforces the flavor-dependent image checks:
-// CPU architecture, root-disk capacity, and virtualization type.
+// validateImageFlavorCompatibility maps a types.ImageFlavorMismatchError onto
+// HTTP 422.
 func validateImageFlavorCompatibility(image *types.Image, flavor *types.Flavor) error {
-	if !architectureCompatible(image.Architecture, flavor.Architecture) {
-		return errors.HTTPUnprocessableContent("image architecture is not compatible with the flavor")
+	err := types.ValidateImageFlavorCompatibility(image, flavor)
+
+	var mismatch *types.ImageFlavorMismatchError
+	if goerrors.As(err, &mismatch) {
+		return errors.HTTPUnprocessableContent(mismatch.Reason)
 	}
 
-	if flavor.Disk != nil && flavor.Disk.ScaledValue(resource.Giga) < int64(image.SizeGiB) {
-		return errors.HTTPUnprocessableContent("flavor disk is too small for the image")
-	}
-
-	return validateVirtualization(image.Virtualization, flavor.Baremetal)
+	return err
 }
 
 // validateServerImageForCreate enforces the create-path image contract: the
