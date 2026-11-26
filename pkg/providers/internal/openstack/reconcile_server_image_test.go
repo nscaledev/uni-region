@@ -32,6 +32,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	unikornv1core "github.com/unikorn-cloud/core/pkg/apis/unikorn/v1alpha1"
+	coreconstants "github.com/unikorn-cloud/core/pkg/constants"
 	coreerrors "github.com/unikorn-cloud/core/pkg/errors"
 	"github.com/unikorn-cloud/core/pkg/provisioners"
 	unikornv1 "github.com/unikorn-cloud/region/pkg/apis/unikorn/v1alpha1"
@@ -39,8 +40,10 @@ import (
 	"github.com/unikorn-cloud/region/pkg/providers/internal/openstack"
 	"github.com/unikorn-cloud/region/pkg/providers/internal/openstack/mock"
 	"github.com/unikorn-cloud/region/pkg/providers/types"
+	typesmock "github.com/unikorn-cloud/region/pkg/providers/types/mock"
 
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
@@ -98,6 +101,7 @@ func requireNoImageRowStamp(t *testing.T, server *unikornv1.Server) {
 }
 
 const (
+	rebuildFlavorID   = "33333333-3333-4333-a333-333333333333"
 	rebuildOldImageID = "11111111-1111-4111-a111-111111111111"
 	rebuildNewImageID = "22222222-2222-4222-a222-222222222222"
 )
@@ -1317,4 +1321,45 @@ func TestReconcileServerImageDeferredBaselineIsNotCurrent(t *testing.T) {
 	err = openstack.ReconcileServerImageWithoutUserDataRebuild(t.Context(), client, server, recorded)
 	require.NoError(t, err)
 	requireUserDataRecordCurrent(t, server, true)
+}
+
+// TestReconcileServerImageRefusesUnusableImageBeforeRebuild pins that the one
+// destructive row checks the new image first: an image that is not Ready, has
+// failed, or does not fit the flavor must not reach Nova (the strict mock has no
+// RebuildServer expectation, so a call fails the test).
+func TestReconcileServerImageRefusesUnusableImageBeforeRebuild(t *testing.T) {
+	t.Parallel()
+
+	flavors := types.FlavorList{{ID: rebuildFlavorID, Disk: resource.NewScaledQuantity(40, resource.Giga)}}
+
+	testCases := map[string]struct {
+		image    *types.Image
+		wantKind error
+	}{
+		"pending":  {image: &types.Image{Status: types.ImageStatusPending}, wantKind: provisioners.ErrRecheck},
+		"creating": {image: &types.Image{Status: types.ImageStatusCreating}, wantKind: provisioners.ErrRecheck},
+		"failed":   {image: &types.Image{Status: types.ImageStatusFailed}, wantKind: provisioners.ErrUserActionRequired},
+		"misfit":   {image: &types.Image{Status: types.ImageStatusReady, SizeGiB: 80}, wantKind: provisioners.ErrUserActionRequired},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ctrl := gomock.NewController(t)
+			client := mock.NewMockServerObservationInterface(ctrl)
+
+			provider := typesmock.NewMockProvider(ctrl)
+			provider.EXPECT().GetImageUncached(gomock.Any(), gomock.Any(), gomock.Any()).Return(tc.image, nil)
+			provider.EXPECT().Flavors(gomock.Any()).Return(flavors, nil).AnyTimes()
+
+			server := desiredRebuildServer()
+			server.Labels = map[string]string{coreconstants.OrganizationLabel: "d47ac10b-58cc-4372-a567-0e02b2c3d479"}
+			server.Spec.FlavorID = idstest.MustParseFlavorID(rebuildFlavorID)
+
+			err := openstack.ReconcileServerImageWithCheck(t.Context(), client, server, novaRebuildServer("ACTIVE", rebuildOldImageID),
+				func(ctx context.Context) error { return types.CheckServerImage(ctx, provider, server) })
+			require.ErrorIs(t, err, tc.wantKind)
+		})
+	}
 }

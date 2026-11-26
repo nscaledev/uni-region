@@ -170,7 +170,11 @@ The full operator procedure lives in [./ADMIN.md](./ADMIN.md).
   | R3″ | not drifted, otherwise | done |
   | R4 | drifted, `launched_at` zero | yield |
   | R4′ | drifted, any task active | yield |
-  | R4″ | drifted, quiescent | **submit**, or recheck if the image is gone |
+  | R4″ | drifted, quiescent | **check the image** (Ready and fits the flavor, else recheck or user action required), then **submit**, or recheck if the image is gone |
+
+  The R4″ image check is the server provisioner's image gate (see its README),
+  run here because the create preconditions never run on a booted server. It also runs
+  for a user-data-only rebuild, because a rebuild reads the image.
 
   Every yielding row returns `provisioners.Yield` with a `Provisioning` reason
   and a message naming the wait, so the row a server is waiting on is readable

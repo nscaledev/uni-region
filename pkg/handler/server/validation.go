@@ -45,16 +45,18 @@ func serverImage(ctx context.Context, provider types.Provider, organizationID id
 	return image, nil
 }
 
-// readyServerImage returns the provider's image with the given ID, rejecting
-// with HTTP 422 an image that exists but is not yet usable.
-func readyServerImage(ctx context.Context, provider types.Provider, organizationID identityids.OrganizationID, imageID regionids.ImageID) (*types.Image, error) {
+// failedServerImage returns the provider's image with the given ID, rejecting
+// with HTTP 422 an image that has failed. An image still uploading or
+// converting is accepted: the server controller waits for it, so the request
+// does not have to be retried. See the server provisioner README's image gate section.
+func failedServerImage(ctx context.Context, provider types.Provider, organizationID identityids.OrganizationID, imageID regionids.ImageID) (*types.Image, error) {
 	image, err := serverImage(ctx, provider, organizationID, imageID)
 	if err != nil {
 		return nil, err
 	}
 
-	if image.Status != types.ImageStatusReady {
-		return nil, errors.HTTPUnprocessableContent("image is not ready for use")
+	if image.Status == types.ImageStatusFailed {
+		return nil, errors.HTTPUnprocessableContent("image has failed; select a different image")
 	}
 
 	return image, nil
@@ -87,12 +89,12 @@ func validateImageFlavorCompatibility(image *types.Image, flavor *types.Flavor) 
 }
 
 // validateServerImageForCreate enforces the create-path image contract: the
-// image must exist and be visible to the organization, be Ready, and be
+// image must exist and be visible to the organization, not have failed, and be
 // compatible with the requested flavor. A flavor the region no longer offers
 // fails loudly and identifiably with HTTP 422 — a create cannot proceed on
 // retired hardware, and an anonymous 404 would read as "server not found".
 func validateServerImageForCreate(ctx context.Context, provider types.Provider, organizationID identityids.OrganizationID, imageID regionids.ImageID, flavorID regionids.FlavorID) error {
-	image, err := readyServerImage(ctx, provider, organizationID, imageID)
+	image, err := failedServerImage(ctx, provider, organizationID, imageID)
 	if err != nil {
 		return err
 	}
@@ -110,7 +112,7 @@ func validateServerImageForCreate(ctx context.Context, provider types.Provider, 
 }
 
 // validateServerImageForUpdate enforces the update-path image contract: the
-// image-only checks (existence, readiness) always apply, but a flavor the
+// image-only checks (existence, not failed) always apply, but a flavor the
 // region no longer offers is tolerated. The flavor is immutable and provably
 // in use — this exact server is already running on that hardware — so a
 // retired flavor must not strand the fleet: an image update (e.g. a
@@ -120,7 +122,7 @@ func validateServerImageForCreate(ctx context.Context, provider types.Provider, 
 // Nova is the remaining backstop for a truly incompatible rebuild, which it
 // either rejects synchronously or settles as ERROR for the next pass to report.
 func validateServerImageForUpdate(ctx context.Context, provider types.Provider, organizationID identityids.OrganizationID, imageID regionids.ImageID, flavorID regionids.FlavorID) error {
-	image, err := readyServerImage(ctx, provider, organizationID, imageID)
+	image, err := failedServerImage(ctx, provider, organizationID, imageID)
 	if err != nil {
 		return err
 	}

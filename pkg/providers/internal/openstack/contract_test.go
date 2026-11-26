@@ -190,7 +190,7 @@ func contractOpenstackIdentity() *regionv1.OpenstackIdentity {
 func contractServerLabels() map[string]string {
 	return map[string]string{
 		coreconstants.NameLabel:         contractServerID,
-		coreconstants.OrganizationLabel: "org-1",
+		coreconstants.OrganizationLabel: "d47ac10b-58cc-4372-a567-0e02b2c3d479",
 		constants.RegionLabel:           contractRegionID,
 		constants.IdentityLabel:         contractIdentityID,
 	}

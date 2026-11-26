@@ -22,8 +22,13 @@ related dependencies rather than from nested path scope.
 - `v1` servers are nested more explicitly under identity paths
 - `v2` servers are network-linked resources with direct ID-based access
 - create/update validate the requested image through the provider layer under a
-  single shared contract: the image must exist and be visible, be Ready, and be
-  architecture/disk/virtualization compatible with the requested flavor. The
+  single shared contract: the image must exist and be visible, not have failed
+  (HTTP 422), and be architecture/disk/virtualization compatible with the
+  requested flavor. An image still uploading or converting (Pending or Creating)
+  is accepted, not rejected: the server controller waits for it before boot and
+  before a rebuild, and re-runs the compatibility check once it is Ready,
+  because an uploading image reports size 0 so the check here passes it; see
+  the image gate section of the server provisioner README. The
   two paths differ only in how a flavor the region no longer offers is treated:
   create rejects it with HTTP 422 (a create cannot proceed on retired
   hardware), while update tolerates it — the flavor is immutable and already in

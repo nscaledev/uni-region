@@ -466,12 +466,12 @@ func (p *Provisioner) handleProviderCreateRetry(ctx context.Context, provider ty
 // checkCreatePreconditions checks what a provider create needs: the readiness of
 // the server's separately-provisioned platform dependencies, its identity,
 // networks and security groups, then the provider create gates, a wait on
-// another service. Attempting a create before these are provisioned yields a
+// another service, then its image Ready and fitting its flavor. Attempting a create before these are provisioned yields a
 // doomed provider call that the retry machinery then has to mop up; checking
 // here turns that into an explicit, self-explanatory wait.
 //
-// Cache reads come first and the gates last, so anything that reads the cloud
-// is only paid once the rest has passed. The check MUST run, and pass, before a
+// Cache reads come first, then the gates, and the image, which reads the image
+// service, last: the cloud is only paid once the rest has passed. The check MUST run, and pass, before a
 // server is created, and it is not the answer for a server Nova already has:
 // see the README's Create Preconditions section.
 //
@@ -479,7 +479,7 @@ func (p *Provisioner) handleProviderCreateRetry(ctx context.Context, provider ty
 // with no readiness to wait on, and public IP capacity is not knowable ahead of
 // allocation. The identity is already fetched, so it is classified directly;
 // networks and security groups are fetched by id.
-func (p *Provisioner) checkCreatePreconditions(ctx context.Context, cli client.Client, identity *unikornv1.Identity) error {
+func (p *Provisioner) checkCreatePreconditions(ctx context.Context, cli client.Client, provider types.Provider, identity *unikornv1.Identity) error {
 	if err := p.classifyDependency(cli, identity); err != nil {
 		return err
 	}
@@ -506,7 +506,9 @@ func (p *Provisioner) checkCreatePreconditions(ctx context.Context, cli client.C
 			fmt.Sprintf("waiting for provider create gate(s) to be satisfied: %s", strings.Join(remaining, ", ")))
 	}
 
-	return nil
+	// Last: the only read of the cloud. The API accepts an image that is still
+	// uploading, so the wait is here. See the README's image gate section.
+	return types.CheckServerImage(ctx, provider, p.server)
 }
 
 // blockUntilResourceReady fetches a dependency by id and classifies it.
@@ -561,7 +563,7 @@ func (p *Provisioner) classifyDependency(cli client.Client, resource unikornv1co
 // server Nova has. That handler MUST run when the server is found, or a failed
 // create that Nova holds would never be retried.
 func (p *Provisioner) createPreconditionsOrWait(ctx context.Context, cli client.Client, provider types.Provider, identity *unikornv1.Identity) error {
-	err := p.checkCreatePreconditions(ctx, cli, identity)
+	err := p.checkCreatePreconditions(ctx, cli, provider, identity)
 	if err == nil {
 		return nil
 	}
@@ -645,7 +647,7 @@ func (p *Provisioner) createServerAndReleaseReferences(ctx context.Context, cli 
 	// The authority: the provider runs it once Nova has said it has no such
 	// server, before it creates anything.
 	options.CreatePreconditions = func(ctx context.Context) error {
-		return p.checkCreatePreconditions(ctx, cli, identity)
+		return p.checkCreatePreconditions(ctx, cli, provider, identity)
 	}
 
 	result, provisionErr := provider.CreateServer(ctx, identity, p.server, options)
