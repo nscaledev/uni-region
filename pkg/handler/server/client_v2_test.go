@@ -1708,9 +1708,9 @@ func TestServerUpdateV2RejectsChangedGzipUserDataWithCA(t *testing.T) {
 	require.ErrorContains(t, err, "gzip")
 }
 
-// TestServerCreateV2RejectsNotReadyImage verifies that create enforces the same
-// image contract as update: an image that is not Ready is rejected with HTTP 422.
-func TestServerCreateV2RejectsNotReadyImage(t *testing.T) {
+// TestServerCreateV2RejectsFailedImage verifies that create enforces the same
+// image contract as update: a Failed image is rejected with HTTP 422.
+func TestServerCreateV2RejectsFailedImage(t *testing.T) {
 	t.Parallel()
 
 	ctrl := gomock.NewController(t)
@@ -1722,7 +1722,7 @@ func TestServerCreateV2RejectsNotReadyImage(t *testing.T) {
 
 	provider := mocktypes.NewMockProvider(ctrl)
 	provider.EXPECT().GetImage(gomock.Any(), identityids.MustParseOrganizationID(srvOrganizationID), idstest.MustParseImageID(srvImageID)).
-		Return(&types.Image{ID: srvImageID, Status: types.ImageStatusPending}, nil)
+		Return(&types.Image{ID: srvImageID, Status: types.ImageStatusFailed}, nil)
 
 	providers := mockproviders.NewMockProviders(ctrl)
 	providers.EXPECT().LookupCloud(srvRegionID).Return(provider, nil)
@@ -1740,7 +1740,7 @@ func TestServerCreateV2RejectsNotReadyImage(t *testing.T) {
 
 	require.Error(t, err)
 	require.True(t, coreerrors.IsUnprocessableContent(err), "expected 422 unprocessable content, got: %v", err)
-	require.ErrorContains(t, err, "image is not ready")
+	require.ErrorContains(t, err, "image has failed")
 }
 
 // TestServerCreateV2RejectsArchitectureIncompatibleImage verifies that create
@@ -1942,10 +1942,10 @@ func TestServerUpdateV2AppliesImageChangeWithRetiredFlavor(t *testing.T) {
 	require.Equal(t, idstest.MustParseImageID(newImageID), updated.Spec.Image.ID)
 }
 
-// TestServerUpdateV2RetiredFlavorStillRequiresReadyImage verifies that
+// TestServerUpdateV2RetiredFlavorStillRejectsFailedImage verifies that
 // tolerating a retired flavor on update does not relax the image-only checks:
-// a not-Ready target image is still rejected with HTTP 422.
-func TestServerUpdateV2RetiredFlavorStillRequiresReadyImage(t *testing.T) {
+// a Failed target image is still rejected with HTTP 422.
+func TestServerUpdateV2RetiredFlavorStillRejectsFailedImage(t *testing.T) {
 	t.Parallel()
 
 	const newImageID = "bbbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb"
@@ -1956,7 +1956,7 @@ func TestServerUpdateV2RetiredFlavorStillRequiresReadyImage(t *testing.T) {
 
 	provider := mocktypes.NewMockProvider(ctrl)
 	provider.EXPECT().GetImage(gomock.Any(), identityids.MustParseOrganizationID(srvOrganizationID), idstest.MustParseImageID(newImageID)).
-		Return(&types.Image{ID: newImageID, Status: types.ImageStatusPending}, nil)
+		Return(&types.Image{ID: newImageID, Status: types.ImageStatusFailed}, nil)
 	provider.EXPECT().Flavors(gomock.Any()).Return(types.FlavorList{}, nil).AnyTimes()
 
 	providers := mockproviders.NewMockProviders(ctrl)
@@ -1982,7 +1982,7 @@ func TestServerUpdateV2RetiredFlavorStillRequiresReadyImage(t *testing.T) {
 
 	require.Error(t, err)
 	require.True(t, coreerrors.IsUnprocessableContent(err), "expected 422 unprocessable content, got: %v", err)
-	require.ErrorContains(t, err, "image is not ready")
+	require.ErrorContains(t, err, "image has failed")
 }
 
 func TestServerUpdateV2PreservesProviderCreateGates(t *testing.T) {

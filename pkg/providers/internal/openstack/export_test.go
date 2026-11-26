@@ -37,7 +37,9 @@ import (
 	"github.com/gophercloud/gophercloud/v2/openstack/networking/v2/subnets"
 
 	"github.com/unikorn-cloud/core/pkg/util/cache"
+	identityids "github.com/unikorn-cloud/identity/pkg/ids"
 	unikornv1 "github.com/unikorn-cloud/region/pkg/apis/unikorn/v1alpha1"
+	regionids "github.com/unikorn-cloud/region/pkg/ids"
 	"github.com/unikorn-cloud/region/pkg/providers/allocation/vlan"
 	"github.com/unikorn-cloud/region/pkg/providers/types"
 
@@ -116,12 +118,23 @@ var CreateImageMetadata = createImageMetadata
 //nolint:gochecknoglobals
 var ServerForCreate = serverForCreate
 
+// ReconcileServerImage runs the image rows with an image check that always passes.
 func ReconcileServerImage(ctx context.Context, client ServerInterface, server *unikornv1.Server, openstackServer *servers.Server) error {
-	return reconcileServerImage(ctx, client, server, openstackServer, types.UserDataHash(server.Spec.UserData), true)
+	return reconcileServerImage(ctx, client, server, openstackServer, types.UserDataHash(server.Spec.UserData), true, func(context.Context) error { return nil })
 }
 
 func ReconcileServerImageWithoutUserDataRebuild(ctx context.Context, client ServerInterface, server *unikornv1.Server, openstackServer *servers.Server) error {
-	return reconcileServerImage(ctx, client, server, openstackServer, types.UserDataHash(server.Spec.UserData), false)
+	return reconcileServerImage(ctx, client, server, openstackServer, types.UserDataHash(server.Spec.UserData), false, func(context.Context) error { return nil })
+}
+
+// ReconcileServerImageWithCheck runs the image rows with the given image check.
+func ReconcileServerImageWithCheck(ctx context.Context, client ServerInterface, server *unikornv1.Server, openstackServer *servers.Server, checkImage func(context.Context) error) error {
+	return reconcileServerImage(ctx, client, server, openstackServer, types.UserDataHash(server.Spec.UserData), true, checkImage)
+}
+
+// GetImageUncachedForTest exposes getImageUncached.
+func GetImageUncachedForTest(ctx context.Context, client imageGetter, organizationID identityids.OrganizationID, imageID regionids.ImageID) (*types.Image, error) {
+	return getImageUncached(ctx, client, types.X86_64, organizationID, imageID)
 }
 
 //nolint:gochecknoglobals
@@ -353,7 +366,7 @@ func ReconcileServerForCreate(ctx context.Context, p *Provider, client ServerInt
 // then the image rows for a found server or the augmented-copy create for a
 // missing one — pinning the production order of those steps.
 func CreateServerWithClients(ctx context.Context, p *Provider, networking NetworkingInterface, compute ServerObservationInterface, identity *unikornv1.Identity, server *unikornv1.Server, options *types.ServerCreateOptions, keyName string) (types.ServerCreateResult, error) {
-	return p.createServer(ctx, networking, compute, identity, server, options, keyName, nil)
+	return p.createServer(ctx, networking, compute, identity, server, options, keyName, nil, func(context.Context, *unikornv1.Server) error { return nil })
 }
 
 func ServerDeleteHeld(openstackServer *servers.Server) bool {

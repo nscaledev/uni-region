@@ -105,6 +105,32 @@ created but not listed shows a failing check's verdict for one poll: a create
 retires the project's lists, so the next pass lists afresh and finds it. A token with no project keeps no list;
 the server is then not known.
 
+### Image gate
+
+The API accepts an image that is still uploading or converting, so the server
+controller waits for it. `types.CheckServerImage` reads the image straight from
+the image service (`GetImageUncached`; the image cache is off in the controller)
+and runs last of the create preconditions, the only one that reads the cloud,
+and again before the rebuild submit in the OpenStack provider, because the
+preconditions never run on a booted server. In `Provision` an image verdict that
+needs the user or is terminal is returned as it is; the provider's own run of
+the preconditions, before it creates, returns it the same way:
+
+| Image | Result |
+| --- | --- |
+| Ready and fits the flavor | proceed |
+| Pending or Creating | `Recheck(DependencyNotReady)`, at the poll slot |
+| Failed (Glance killed, deleted, pending delete or deactivated) | `UserActionRequired(Errored)`: select a different image |
+| Ready but architecture, disk or virtualization does not fit | `UserActionRequired(Errored)` |
+| Gone, or one the client filters out (schema or signature checks, not the organization's) | `Terminal(DependencyNotFound)`: "not available", as the image may exist but be unusable |
+
+Not `provisioners.DependencyNotReady`: that is a 10s yield, and only the image
+service can clear this wait. Not `DependencyFailed`: core reports it as a
+provisioning status and callers would poll forever. The controller polls, so a
+reactivated image passes on the next poll. The fit check lives here, not only in
+the API, because an uploading image reports size 0 and passes the API check. A
+flavor the region no longer offers skips the fit check, as an update does.
+
 References to resources the spec no longer names are released when the provider
 reports the port converged (`ServerCreateResult.PortConverged`), and only then:
 a group the spec has just dropped is off the port once it has converged, and may

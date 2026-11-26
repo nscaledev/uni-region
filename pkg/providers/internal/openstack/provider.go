@@ -865,6 +865,47 @@ func (p *Provider) imageRefresh(ctx context.Context) ([]*types.Image, error) {
 	return items, nil
 }
 
+// imageGetter is the part of ImageClient that GetImageUncached needs.
+type imageGetter interface {
+	GetImage(ctx context.Context, id string) (*images.Image, error)
+}
+
+// GetImageUncached reads the image from Glance, bypassing the cache.
+func (p *Provider) GetImageUncached(ctx context.Context, organizationID identityids.OrganizationID, imageID regionids.ImageID) (*types.Image, error) {
+	imageService, err := p.openstack.image(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	region, _ := p.openstack.regionSnapshot()
+
+	return getImageUncached(ctx, imageService, openstackDefaultArchitecture(region), organizationID, imageID)
+}
+
+// getImageUncached maps Glance's raw 404 to not found; the client's own
+// ErrResourceNotFound (an image it filters out as invalid) already is one.
+func getImageUncached(ctx context.Context, client imageGetter, defaultArchitecture types.Architecture, organizationID identityids.OrganizationID, imageID regionids.ImageID) (*types.Image, error) {
+	resource, err := client.GetImage(ctx, imageID.String())
+	if err != nil {
+		if gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
+			return nil, fmt.Errorf("%w: image %s", coreerrors.ErrResourceNotFound, imageID)
+		}
+
+		return nil, err
+	}
+
+	image, err := convertImage(resource, defaultArchitecture)
+	if err != nil {
+		return nil, err
+	}
+
+	if !isPublicOrOrganizationOwnedImage(image, []string{organizationID.String()}) {
+		return nil, fmt.Errorf("%w: image %s is not accessible to organization %s", coreerrors.ErrResourceNotFound, imageID, organizationID)
+	}
+
+	return image, nil
+}
+
 func (p *Provider) QueryImages() (types.ImageQuery, error) {
 	if p.imageCache == nil {
 		return nil, fmt.Errorf("%w: image caching is disabled", coreerrors.ErrResourceNotFound)
@@ -3251,11 +3292,32 @@ func submitServerRebuild(ctx context.Context, client ServerInterface, server *un
 	return provisioners.ErrYield
 }
 
+// deferServerRebuild yields while Nova cannot take a rebuild: before first launch,
+// or while another operation holds the server. Nil means it can.
+func deferServerRebuild(ctx context.Context, server *unikornv1.Server, openstackServer *servers.Server, imageChanged bool) error {
+	if openstackServer.LaunchedAt.IsZero() {
+		if imageChanged {
+			log.FromContext(ctx).Info("image change deferred until first launch",
+				"server", server.Name, "novaServerID", openstackServer.ID)
+		}
+
+		return provisioners.Yield(unikornv1core.ConditionReasonProvisioning,
+			"the requested server changes will be applied once the server has booted")
+	}
+
+	if serverTaskActive(openstackServer) {
+		return provisioners.Yield(unikornv1core.ConditionReasonProvisioning,
+			"another operation is in progress on the server; the requested changes will be applied once it completes")
+	}
+
+	return nil
+}
+
 // reconcileServerImage decides from the provider read used for this pass.
 // With rebuilds disabled, changed user data is recorded without applying it.
 //
 //nolint:cyclop // One branch per decision row in the package README.
-func reconcileServerImage(ctx context.Context, client ServerInterface, server *unikornv1.Server, openstackServer *servers.Server, desiredUserDataHash string, rebuildOnUserData bool) error {
+func reconcileServerImage(ctx context.Context, client ServerInterface, server *unikornv1.Server, openstackServer *servers.Server, desiredUserDataHash string, rebuildOnUserData bool, checkImage func(context.Context) error) error {
 	// R1: the spec names no image. Image is in the CRD's required list, so this
 	// is dead code in practice, but completing would report a server provisioned
 	// onto no image. The only remedy is a spec edit, which is the park contract.
@@ -3311,19 +3373,15 @@ func reconcileServerImage(ctx context.Context, client ServerInterface, server *u
 	}
 
 	if serverRequiresRebuild(currentImageID, desiredImageID, recordedUserDataHash, desiredUserDataHash) {
-		if openstackServer.LaunchedAt.IsZero() {
-			if currentImageID != desiredImageID {
-				log.FromContext(ctx).Info("image change deferred until first launch",
-					"server", server.Name, "novaServerID", openstackServer.ID)
-			}
-
-			return provisioners.Yield(unikornv1core.ConditionReasonProvisioning,
-				"the requested server changes will be applied once the server has booted")
+		if err := deferServerRebuild(ctx, server, openstackServer, currentImageID != desiredImageID); err != nil {
+			return err
 		}
 
-		if serverTaskActive(openstackServer) {
-			return provisioners.Yield(unikornv1core.ConditionReasonProvisioning,
-				"another operation is in progress on the server; the requested changes will be applied once it completes")
+		// R4″: the one destructive call. The create preconditions do not run on a booted
+		// server, and a rebuild reads the image even for a user-data change, so
+		// the image must be Ready and fit here. See the README's image gate section.
+		if err := checkImage(ctx); err != nil {
+			return err
 		}
 
 		return submitServerRebuild(ctx, client, server, openstackServer, ServerRebuildOptions{
@@ -3483,7 +3541,7 @@ func checkCreatePreconditions(ctx context.Context, found *servers.Server, option
 // found server or creates a missing one via the augmented copy. The result
 // reports whether the port converged. See reconcileServerForCreate and the
 // README's Server Observation section.
-func (p *Provider) createServer(ctx context.Context, networking NetworkingInterface, compute ServerObservationInterface, identity *unikornv1.Identity, server *unikornv1.Server, options *types.ServerCreateOptions, keyName string, preflight serverCreatePreflight) (types.ServerCreateResult, error) {
+func (p *Provider) createServer(ctx context.Context, networking NetworkingInterface, compute ServerObservationInterface, identity *unikornv1.Identity, server *unikornv1.Server, options *types.ServerCreateOptions, keyName string, preflight serverCreatePreflight, checkImage func(context.Context, *unikornv1.Server) error) (types.ServerCreateResult, error) {
 	var result types.ServerCreateResult
 
 	// Observe first, so a Neutron fault cannot stop the projection, the
@@ -3519,7 +3577,9 @@ func (p *Provider) createServer(ctx context.Context, networking NetworkingInterf
 	if openstackServer != nil {
 		desiredUserDataHash := types.UserDataHash(server.Spec.UserData)
 		serverForRebuild := serverForCreate(server, options)
-		err := reconcileServerImage(ctx, compute, serverForRebuild, openstackServer, desiredUserDataHash, options != nil && options.RebuildOnUserData)
+		err := reconcileServerImage(ctx, compute, serverForRebuild, openstackServer, desiredUserDataHash, options != nil && options.RebuildOnUserData, func(ctx context.Context) error {
+			return checkImage(ctx, serverForRebuild)
+		})
 
 		if serverForRebuild != server {
 			server.Status = *serverForRebuild.Status.DeepCopy()
@@ -3547,7 +3607,9 @@ func (p *Provider) CreateServer(ctx context.Context, identity *unikornv1.Identit
 		return types.ServerCreateResult{}, err
 	}
 
-	return p.createServer(ctx, networking, compute, identity, server, options, resolveServerKeyName(server, openstackIdentity), p.serverCreatePlacementPreflight(identity, compute))
+	return p.createServer(ctx, networking, compute, identity, server, options, resolveServerKeyName(server, openstackIdentity), p.serverCreatePlacementPreflight(identity, compute), func(ctx context.Context, server *unikornv1.Server) error {
+		return types.CheckServerImage(ctx, p, server)
+	})
 }
 
 func resolveServerKeyName(server *unikornv1.Server, identity *unikornv1.OpenstackIdentity) string {
