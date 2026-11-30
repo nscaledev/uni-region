@@ -100,7 +100,8 @@ const (
 	containerFormatBare = "bare" // there's no const in gophercloud for this, so we have our own.
 
 	// These ones are well defined openstack image properties.
-	imageArchitectureProperty = "architecture"
+	imageArchitectureProperty         = "architecture"
+	imageHardwareArchitectureProperty = "hw_architecture"
 )
 
 type providerCredentials struct {
@@ -691,9 +692,14 @@ func imageStatus(image *images.Image) types.ImageStatus {
 	return status
 }
 
+// imageArchitecture resolves an image's architecture the way Nova does: the
+// hw_architecture property, then the legacy architecture property, then the
+// region default.
 func imageArchitecture(image *images.Image, defaultArchitecture types.Architecture) types.Architecture {
-	if v, ok := image.Properties[imageArchitectureProperty].(string); ok && v != "" {
-		return types.Architecture(v)
+	for _, key := range []string{imageHardwareArchitectureProperty, imageArchitectureProperty} {
+		if v, ok := image.Properties[key].(string); ok && v != "" {
+			return types.Architecture(v)
+		}
 	}
 
 	return defaultArchitecture
@@ -906,7 +912,7 @@ func setIfNotNil[T ~string](metadata map[string]string, key string, value *T) {
 	}
 }
 
-func createImageMetadata(image *types.Image) (map[string]string, error) {
+func imageModelMetadata(image *types.Image) (map[string]string, error) {
 	metadata := make(map[string]string)
 
 	metadata[osKernelLabel] = string(image.OS.Kernel)
@@ -950,6 +956,15 @@ func createImageMetadata(image *types.Image) (map[string]string, error) {
 	metadata[imageArchitectureProperty] = string(image.Architecture)
 	metadata[virtualizationLabel] = string(image.Virtualization)
 	setIfNotNil(metadata, organizationIDLabel, image.OrganizationID)
+
+	return metadata, nil
+}
+
+func createImageMetadata(image *types.Image) (map[string]string, error) {
+	metadata, err := imageModelMetadata(image)
+	if err != nil {
+		return nil, err
+	}
 
 	metadata["hw_disk_bus"] = "scsi"
 	metadata["hw_firmware_type"] = "uefi"
@@ -3884,6 +3899,22 @@ func (p *Provider) GetConsoleOutput(ctx context.Context, identity *unikornv1.Ide
 	return result, nil
 }
 
+// snapshotImageMetadata returns the Glance properties Region adds to a server
+// snapshot.  Nova copies the source image's properties onto the snapshot, and
+// these override them, so it carries the image model only: boot properties
+// such as firmware, machine type and disk bus stay as the source image set
+// them, because the snapshot holds the same guest.
+func snapshotImageMetadata(image *types.Image, identity *unikornv1.Identity) (map[string]string, error) {
+	metadata, err := imageModelMetadata(image)
+	if err != nil {
+		return nil, err
+	}
+
+	metadata[identityIDLabel] = identity.Name
+
+	return metadata, nil
+}
+
 // CreateSnapshot creates a new image from an existing server.
 //
 //nolint:cyclop
@@ -3910,14 +3941,10 @@ func (p *Provider) CreateSnapshot(ctx context.Context, identity *unikornv1.Ident
 		return nil, err
 	}
 
-	metadata, err := createImageMetadata(image)
+	metadata, err := snapshotImageMetadata(image, identity)
 	if err != nil {
 		return nil, err
 	}
-
-	// Save the identity this snapshot belongs to, and implicitly the project,
-	// which will be required for deletion.
-	metadata[identityIDLabel] = identity.Name
 
 	opts := &servers.CreateImageOpts{
 		Name:     image.Name,

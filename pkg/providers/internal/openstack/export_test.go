@@ -114,6 +114,9 @@ var ImageTags = imageTags
 var CreateImageMetadata = createImageMetadata
 
 //nolint:gochecknoglobals
+var SnapshotImageMetadata = snapshotImageMetadata
+
+//nolint:gochecknoglobals
 var ServerForCreate = serverForCreate
 
 func ReconcileServerImage(ctx context.Context, client ServerInterface, server *unikornv1.Server, openstackServer *servers.Server) error {
