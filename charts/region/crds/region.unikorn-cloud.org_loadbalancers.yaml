@@ -259,6 +259,56 @@ spec:
                   - type
                   type: object
                 type: array
+              listeners:
+                description: |-
+                  Listeners is the observed operating status of each listener's pool
+                  members. Only a successful provision pass writes it, so a failed or
+                  yielding pass keeps the last observation.
+                items:
+                  properties:
+                    members:
+                      description: Members is the observed status of the listener's
+                        pool members.
+                      items:
+                        properties:
+                          address:
+                            description: Address is the member IP address.
+                            pattern: ^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])$
+                            type: string
+                          operatingStatus:
+                            description: OperatingStatus is the member's operating
+                              status.
+                            enum:
+                            - online
+                            - offline
+                            - error
+                            - noMonitor
+                            - draining
+                            type: string
+                          port:
+                            description: Port is the member port.
+                            type: integer
+                        required:
+                        - address
+                        - operatingStatus
+                        - port
+                        type: object
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - address
+                      - port
+                      x-kubernetes-list-type: map
+                    name:
+                      description: Name is the spec listener name.
+                      type: string
+                  required:
+                  - members
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               publicIP:
                 description: PublicIP is the provisioned public IP address.
                 pattern: ^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])$

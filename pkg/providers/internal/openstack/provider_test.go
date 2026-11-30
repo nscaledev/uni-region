@@ -75,6 +75,7 @@ var (
 	errNeutronConflict    = errors.New("409 Conflict: port still attached")
 	errNeutronServerError = errors.New("500 Internal Server Error")
 	errNovaListFailed     = errors.New("503 Service Unavailable")
+	errOctaviaUnavailable = errors.New("503 Service Unavailable")
 )
 
 func mustConvertImage(t *testing.T, in *images.Image) *types.Image {
@@ -1229,8 +1230,6 @@ func openstackMonitorFixture(lb *regionv1.LoadBalancer, listener *regionv1.LoadB
 }
 
 // openstackMemberFixture builds a live pool.Member for a (address, port) pair.
-//
-//nolint:unparam
 func openstackMemberFixture(address string, port int) pools.Member {
 	return pools.Member{
 		ID:           string(uuid.NewUUID()),
@@ -3709,9 +3708,10 @@ func TestReconcileMembers(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, nil), regionFixture())
 
-		mutated, err := openstack.ReconcileMembers(t.Context(), p, lbClient, lb, listener, osPool.ID)
+		members, mutated, err := openstack.ReconcileMembers(t.Context(), p, lbClient, lb, listener, osPool.ID)
 		require.NoError(t, err)
 		require.False(t, mutated)
+		require.Equal(t, liveMembers, members)
 	})
 
 	t.Run("ItIsIdempotentRegardlessOfOrder", func(t *testing.T) {
@@ -3739,9 +3739,10 @@ func TestReconcileMembers(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, nil), regionFixture())
 
-		mutated, err := openstack.ReconcileMembers(t.Context(), p, lbClient, lb, listener, osPool.ID)
+		members, mutated, err := openstack.ReconcileMembers(t.Context(), p, lbClient, lb, listener, osPool.ID)
 		require.NoError(t, err)
 		require.False(t, mutated)
+		require.Equal(t, liveMembers, members)
 	})
 
 	t.Run("ItHasNewMembers", func(t *testing.T) {
@@ -3770,9 +3771,10 @@ func TestReconcileMembers(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, nil), regionFixture())
 
-		mutated, err := openstack.ReconcileMembers(t.Context(), p, lbClient, lb, listener, osPool.ID)
+		members, mutated, err := openstack.ReconcileMembers(t.Context(), p, lbClient, lb, listener, osPool.ID)
 		require.NoError(t, err)
 		require.True(t, mutated)
+		require.Nil(t, members)
 	})
 
 	t.Run("ItHasRemovedMember", func(t *testing.T) {
@@ -3799,9 +3801,10 @@ func TestReconcileMembers(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, nil), regionFixture())
 
-		mutated, err := openstack.ReconcileMembers(t.Context(), p, lbClient, lb, listener, osPool.ID)
+		members, mutated, err := openstack.ReconcileMembers(t.Context(), p, lbClient, lb, listener, osPool.ID)
 		require.NoError(t, err)
 		require.True(t, mutated)
+		require.Nil(t, members)
 	})
 }
 
@@ -4486,6 +4489,297 @@ func TestCreateLoadBalancer(t *testing.T) {
 		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, nil, lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, coreerrors.ErrConsistency)
 	})
+}
+
+// openstackMemberWithStatus builds a live pool.Member reporting an Octavia
+// operating status.
+func openstackMemberWithStatus(address string, port int, status string) pools.Member {
+	member := openstackMemberFixture(address, port)
+	member.OperatingStatus = status
+
+	return member
+}
+
+// memberStatus builds an observed member status.
+func memberStatus(address string, port int, status regionv1.LoadBalancerMemberOperatingStatus) regionv1.LoadBalancerMemberStatus {
+	member := loadBalancerMember(address, port)
+
+	return regionv1.LoadBalancerMemberStatus{
+		Address:         member.Address,
+		Port:            member.Port,
+		OperatingStatus: status,
+	}
+}
+
+// expectConvergedLoadBalancer expects a pass over an already converged load
+// balancer whose pools report the given live members, keyed by listener name.
+func expectConvergedLoadBalancer(t *testing.T, c *gomock.Controller, lb *regionv1.LoadBalancer, live map[string][]pools.Member) (*mock.MockLoadBalancingInterface, *mock.MockNetworkingInterface) {
+	t.Helper()
+
+	osLB := openstackLoadBalancerFixture(lb)
+
+	lbClient := mock.NewMockLoadBalancingInterface(c)
+	lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+
+	osListeners := make([]listeners.Listener, 0, len(lb.Spec.Listeners))
+	osPools := make([]pools.Pool, 0, len(lb.Spec.Listeners))
+
+	for i := range lb.Spec.Listeners {
+		listener := &lb.Spec.Listeners[i]
+
+		osPool := openstackPoolFixture(lb, listener)
+		osListener := openstackListenerFixture(lb, listener)
+		osListener.DefaultPoolID = osPool.ID
+
+		lbClient.EXPECT().GetPool(t.Context(), osLB.ID, loadBalancerMatcher(lb), listenerCRDMatcher(listener.Name)).Return(osPool, nil)
+		lbClient.EXPECT().GetListener(t.Context(), osLB.ID, loadBalancerMatcher(lb), listenerCRDMatcher(listener.Name)).Return(osListener, nil)
+		lbClient.EXPECT().ListMembers(t.Context(), osPool.ID).Return(live[listener.Name], nil)
+
+		var osMonitors []monitors.Monitor
+
+		if listener.Pool.HealthCheck != nil {
+			osMonitor := openstackMonitorFixture(lb, listener)
+			osMonitors = append(osMonitors, *osMonitor)
+
+			lbClient.EXPECT().GetMonitor(t.Context(), osPool.ID, loadBalancerMatcher(lb), listenerCRDMatcher(listener.Name)).Return(osMonitor, nil)
+		}
+
+		lbClient.EXPECT().ListMonitors(t.Context(), osPool.ID, "").Return(osMonitors, nil)
+
+		osListeners = append(osListeners, *osListener)
+		osPools = append(osPools, *osPool)
+	}
+
+	lbClient.EXPECT().ListListeners(t.Context(), osLB.ID, "").Return(osListeners, nil)
+	lbClient.EXPECT().ListPools(t.Context(), osLB.ID, "").Return(osPools, nil)
+
+	return lbClient, expectNoFloatingIP(t, c, osLB.VipPortID)
+}
+
+func TestCreateLoadBalancerMemberHealth(t *testing.T) {
+	t.Parallel()
+
+	c := gomock.NewController(t)
+	t.Cleanup(c.Finish)
+
+	t.Run("ItProjectsHealthInSpecOrder", func(t *testing.T) {
+		t.Parallel()
+
+		network := loadBalancerNetworkFixture()
+		lb := loadBalancerFixture(network)
+		lb.Spec.Listeners = []regionv1.LoadBalancerListener{
+			listenerFixture("http", regionv1.LoadBalancerListenerProtocolTCP, 80,
+				withMember("10.0.0.5", 8080),
+				withMember("10.0.0.6", 8080),
+				withHealthCheck(10, 5, 3, 3),
+			),
+			listenerFixture("https", regionv1.LoadBalancerListenerProtocolTCP, 443,
+				withMember("10.0.0.7", 8443),
+			),
+		}
+
+		lbClient, networkClient := expectConvergedLoadBalancer(t, c, lb, map[string][]pools.Member{
+			"http": {
+				openstackMemberWithStatus("10.0.0.6", 8080, "ERROR"),
+				openstackMemberWithStatus("10.0.0.5", 8080, "ONLINE"),
+			},
+			"https": {
+				openstackMemberWithStatus("10.0.0.7", 8443, "NO_MONITOR"),
+			},
+		})
+
+		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
+
+		require.NoError(t, openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID))
+
+		expected := []regionv1.LoadBalancerListenerStatus{
+			{
+				Name: "http",
+				Members: []regionv1.LoadBalancerMemberStatus{
+					memberStatus("10.0.0.5", 8080, regionv1.LoadBalancerMemberOperatingStatusOnline),
+					memberStatus("10.0.0.6", 8080, regionv1.LoadBalancerMemberOperatingStatusError),
+				},
+			},
+			{
+				Name: "https",
+				Members: []regionv1.LoadBalancerMemberStatus{
+					memberStatus("10.0.0.7", 8443, regionv1.LoadBalancerMemberOperatingStatusNoMonitor),
+				},
+			},
+		}
+
+		require.Equal(t, expected, lb.Status.Listeners)
+	})
+
+	t.Run("ItReportsNoMonitorOnAHealthCheckedListener", func(t *testing.T) {
+		t.Parallel()
+
+		network := loadBalancerNetworkFixture()
+		lb := loadBalancerFixture(network)
+		lb.Spec.Listeners = []regionv1.LoadBalancerListener{
+			listenerFixture("http", regionv1.LoadBalancerListenerProtocolTCP, 80,
+				withMember("10.0.0.5", 8080),
+				withHealthCheck(10, 5, 3, 3),
+			),
+		}
+
+		lbClient, networkClient := expectConvergedLoadBalancer(t, c, lb, map[string][]pools.Member{
+			"http": {openstackMemberWithStatus("10.0.0.5", 8080, "NO_MONITOR")},
+		})
+
+		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
+
+		require.NoError(t, openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID))
+		require.Equal(t, []regionv1.LoadBalancerMemberStatus{
+			memberStatus("10.0.0.5", 8080, regionv1.LoadBalancerMemberOperatingStatusNoMonitor),
+		}, lb.Status.Listeners[0].Members)
+	})
+
+	t.Run("ItKeysMembersByAddressAndPort", func(t *testing.T) {
+		t.Parallel()
+
+		network := loadBalancerNetworkFixture()
+		lb := loadBalancerFixture(network)
+		lb.Spec.Listeners = []regionv1.LoadBalancerListener{
+			listenerFixture("http", regionv1.LoadBalancerListenerProtocolTCP, 80,
+				withMember("10.0.0.5", 8080),
+				withMember("10.0.0.5", 8081),
+			),
+		}
+
+		lbClient, networkClient := expectConvergedLoadBalancer(t, c, lb, map[string][]pools.Member{
+			"http": {
+				openstackMemberWithStatus("10.0.0.5", 8081, "OFFLINE"),
+				openstackMemberWithStatus("10.0.0.5", 8080, "DRAINING"),
+			},
+		})
+
+		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
+
+		require.NoError(t, openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID))
+		require.Equal(t, []regionv1.LoadBalancerMemberStatus{
+			memberStatus("10.0.0.5", 8080, regionv1.LoadBalancerMemberOperatingStatusDraining),
+			memberStatus("10.0.0.5", 8081, regionv1.LoadBalancerMemberOperatingStatusOffline),
+		}, lb.Status.Listeners[0].Members)
+	})
+
+	t.Run("ItOmitsAnUnrecognisedStatus", func(t *testing.T) {
+		t.Parallel()
+
+		network := loadBalancerNetworkFixture()
+		lb := loadBalancerFixture(network)
+		lb.Spec.Listeners = []regionv1.LoadBalancerListener{
+			listenerFixture("http", regionv1.LoadBalancerListenerProtocolTCP, 80,
+				withMember("10.0.0.5", 8080),
+				withMember("10.0.0.6", 8080),
+			),
+		}
+
+		lbClient, networkClient := expectConvergedLoadBalancer(t, c, lb, map[string][]pools.Member{
+			"http": {
+				openstackMemberWithStatus("10.0.0.5", 8080, "DEGRADED"),
+				openstackMemberWithStatus("10.0.0.6", 8080, "ONLINE"),
+			},
+		})
+
+		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
+
+		require.NoError(t, openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID))
+		require.Equal(t, []regionv1.LoadBalancerMemberStatus{
+			memberStatus("10.0.0.6", 8080, regionv1.LoadBalancerMemberOperatingStatusOnline),
+		}, lb.Status.Listeners[0].Members)
+	})
+
+	previous := []regionv1.LoadBalancerListenerStatus{
+		{
+			Name: "http",
+			Members: []regionv1.LoadBalancerMemberStatus{
+				memberStatus("10.0.0.5", 8080, regionv1.LoadBalancerMemberOperatingStatusOnline),
+			},
+		},
+	}
+
+	t.Run("ItKeepsTheObservationWhenMembersChange", func(t *testing.T) {
+		t.Parallel()
+
+		network := loadBalancerNetworkFixture()
+		lb := loadBalancerFixture(network)
+		lb.Status.Listeners = previous
+		listener := &lb.Spec.Listeners[0]
+
+		osLB := openstackLoadBalancerFixture(lb)
+		osPool := openstackPoolFixture(lb, listener)
+		osListener := openstackListenerFixture(lb, listener)
+		osListener.DefaultPoolID = osPool.ID
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().ListListeners(t.Context(), osLB.ID, "").Return([]listeners.Listener{*osListener}, nil)
+		lbClient.EXPECT().GetPool(t.Context(), osLB.ID, loadBalancerMatcher(lb), listenerCRDMatcher("http")).Return(osPool, nil)
+		lbClient.EXPECT().GetListener(t.Context(), osLB.ID, loadBalancerMatcher(lb), listenerCRDMatcher("http")).Return(osListener, nil)
+		lbClient.EXPECT().ListMembers(t.Context(), osPool.ID).Return([]pools.Member{
+			openstackMemberWithStatus("10.0.0.99", 8080, "ONLINE"),
+		}, nil)
+		lbClient.EXPECT().BatchUpdateMembers(t.Context(), osPool.ID, gomock.Any()).Return(nil)
+
+		networkClient := expectNoFloatingIP(t, c, osLB.VipPortID)
+
+		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
+
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		require.ErrorIs(t, err, provisioners.ErrYield)
+		require.Equal(t, previous, lb.Status.Listeners)
+	})
+
+	t.Run("ItKeepsTheObservationOnError", func(t *testing.T) {
+		t.Parallel()
+
+		network := loadBalancerNetworkFixture()
+		lb := loadBalancerFixture(network)
+		lb.Status.Listeners = previous
+
+		osLB := openstackLoadBalancerFixture(lb)
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().ListListeners(t.Context(), osLB.ID, "").Return(nil, nil)
+		lbClient.EXPECT().GetPool(t.Context(), osLB.ID, loadBalancerMatcher(lb), listenerCRDMatcher("http")).Return(nil, errOctaviaUnavailable)
+
+		networkClient := expectNoFloatingIP(t, c, osLB.VipPortID)
+
+		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
+
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		require.ErrorIs(t, err, errOctaviaUnavailable)
+		require.Equal(t, previous, lb.Status.Listeners)
+	})
+}
+
+func TestOctaviaMemberOperatingStatus(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		octavia  string
+		expected regionv1.LoadBalancerMemberOperatingStatus
+		ok       bool
+	}{
+		{"ONLINE", regionv1.LoadBalancerMemberOperatingStatusOnline, true},
+		{"OFFLINE", regionv1.LoadBalancerMemberOperatingStatusOffline, true},
+		{"ERROR", regionv1.LoadBalancerMemberOperatingStatusError, true},
+		{"NO_MONITOR", regionv1.LoadBalancerMemberOperatingStatusNoMonitor, true},
+		{"DRAINING", regionv1.LoadBalancerMemberOperatingStatusDraining, true},
+		{"DEGRADED", "", false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.octavia, func(t *testing.T) {
+			t.Parallel()
+
+			status, ok := openstack.OctaviaMemberOperatingStatus(tc.octavia)
+			require.Equal(t, tc.ok, ok)
+			require.Equal(t, tc.expected, status)
+		})
+	}
 }
 
 func TestDeleteLoadBalancer(t *testing.T) {

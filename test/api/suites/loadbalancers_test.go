@@ -224,6 +224,17 @@ var _ = Describe("LoadBalancer", func() {
 					g.Expect(err).NotTo(HaveOccurred())
 					g.Expect(got.Metadata.ProvisioningStatus).To(Equal(coreapi.ResourceProvisioningStatusProvisioned))
 					g.Expect(got.Spec.Listeners[0].Pool.Members).To(Equal(updatedMembers))
+					// The pool has no health check, so its members are not monitored.
+					g.Expect(got.Status.Listeners).NotTo(BeNil())
+					g.Expect(*got.Status.Listeners).To(Equal([]regionopenapi.LoadBalancerListenerStatusV2{
+						{
+							Name: "http",
+							Members: []regionopenapi.LoadBalancerMemberStatusV2{
+								{Address: updatedMembers[0].Address, Port: updatedMembers[0].Port, OperatingStatus: regionopenapi.LoadBalancerMemberOperatingStatusV2NoMonitor},
+								{Address: updatedMembers[1].Address, Port: updatedMembers[1].Port, OperatingStatus: regionopenapi.LoadBalancerMemberOperatingStatusV2NoMonitor},
+							},
+						},
+					}))
 				}).WithTimeout(5 * time.Minute).WithPolling(10 * time.Second).Should(Succeed())
 			})
 

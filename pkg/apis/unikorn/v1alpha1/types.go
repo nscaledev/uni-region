@@ -855,6 +855,12 @@ type LoadBalancerStatus struct {
 	VIPAddress *unikornv1core.IPv4Address `json:"vipAddress,omitempty"`
 	// PublicIP is the provisioned public IP address.
 	PublicIP *unikornv1core.IPv4Address `json:"publicIP,omitempty"`
+	// Listeners is the observed operating status of each listener's pool
+	// members. Only a successful provision pass writes it, so a failed or
+	// yielding pass keeps the last observation.
+	// +listType=map
+	// +listMapKey=name
+	Listeners []LoadBalancerListenerStatus `json:"listeners,omitempty"`
 }
 
 // VolumeList is a typed list of volumes.
@@ -1006,6 +1012,38 @@ type LoadBalancerHealthCheck struct {
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=10
 	UnhealthyThreshold int `json:"unhealthyThreshold"`
+}
+
+// LoadBalancerMemberOperatingStatus is a pool member's provider-neutral
+// operating status.
+// +kubebuilder:validation:Enum=online;offline;error;noMonitor;draining
+type LoadBalancerMemberOperatingStatus string
+
+const (
+	LoadBalancerMemberOperatingStatusOnline    LoadBalancerMemberOperatingStatus = "online"
+	LoadBalancerMemberOperatingStatusOffline   LoadBalancerMemberOperatingStatus = "offline"
+	LoadBalancerMemberOperatingStatusError     LoadBalancerMemberOperatingStatus = "error"
+	LoadBalancerMemberOperatingStatusNoMonitor LoadBalancerMemberOperatingStatus = "noMonitor"
+	LoadBalancerMemberOperatingStatusDraining  LoadBalancerMemberOperatingStatus = "draining"
+)
+
+type LoadBalancerListenerStatus struct {
+	// Name is the spec listener name.
+	Name string `json:"name"`
+	// Members is the observed status of the listener's pool members.
+	// +listType=map
+	// +listMapKey=address
+	// +listMapKey=port
+	Members []LoadBalancerMemberStatus `json:"members"`
+}
+
+type LoadBalancerMemberStatus struct {
+	// Address is the member IP address.
+	Address unikornv1core.IPv4Address `json:"address"`
+	// Port is the member port.
+	Port int `json:"port"`
+	// OperatingStatus is the member's operating status.
+	OperatingStatus LoadBalancerMemberOperatingStatus `json:"operatingStatus"`
 }
 
 // OpenstackSecurityGroupList is a typed list of security groups.

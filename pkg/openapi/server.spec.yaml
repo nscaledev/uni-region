@@ -3508,6 +3508,55 @@ components:
             description: The requested virtual IP address. When provided, it must fall within the selected network CIDR.
             allOf:
             - $ref: '#/components/schemas/ipv4Address'
+    loadBalancerMemberOperatingStatusV2:
+      description: |-
+        A load balancer pool member's operating status.
+        `online` passes its health checks.
+        `offline` is out of service.
+        `error` fails its health checks.
+        `noMonitor` was not being health-checked when observed: the steady state of a pool
+        with no health check, and briefly also of a pool whose health check was only just
+        applied, before its first check completes.
+        `draining` takes no new connections.
+      type: string
+      enum:
+      - online
+      - offline
+      - error
+      - noMonitor
+      - draining
+    loadBalancerMemberStatusV2:
+      description: The observed status of a load balancer pool member.
+      type: object
+      required:
+      - address
+      - port
+      - operatingStatus
+      properties:
+        address:
+          $ref: '#/components/schemas/ipv4Address'
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        operatingStatus:
+          $ref: '#/components/schemas/loadBalancerMemberOperatingStatusV2'
+    loadBalancerListenerStatusV2:
+      description: The observed status of a load balancer listener.
+      type: object
+      required:
+      - name
+      - members
+      properties:
+        name:
+          description: The listener name.
+          allOf:
+          - $ref: '#/components/schemas/loadBalancerListenerNameV2'
+        members:
+          description: The observed status of the listener's pool members.
+          type: array
+          items:
+            $ref: '#/components/schemas/loadBalancerMemberStatusV2'
     loadBalancerV2Status:
       description: Read only status information about a load balancer.
       type: object
@@ -3529,6 +3578,18 @@ components:
           description: The provisioned public IP address.
           allOf:
           - $ref: '#/components/schemas/ipv4Address'
+        listeners:
+          description: |-
+            The operating status of each listener's pool members, as observed by the last
+            successful reconcile. It lags the provider by up to the poll period, and is
+            absent until the load balancer has completed a successful reconcile. A spec
+            member with no entry has no recognised status and must be treated as not online.
+            In one read, a member is taking health-checked traffic only when
+            `provisioningStatus` is `provisioned` and the member reads `online`; `noMonitor`
+            counts as ready only where the same read's spec listener has no `healthCheck`.
+          type: array
+          items:
+            $ref: '#/components/schemas/loadBalancerListenerStatusV2'
     loadBalancerV2Create:
       description: A load balancer creation request.
       type: object

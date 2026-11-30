@@ -43,6 +43,16 @@ domain-specific resource handlers.
   such an update shows the new spec and reads `provisioning` until the
   controller has applied it.
   See [`common.ProjectScopedReadMetadata`](../common/README.md#projectscopedreadmetadata).
+- `status.listeners[].members[].operatingStatus` is observed member health from
+  the controller's last successful pass, so it lags the provider by up to a
+  poll. It uses the provider-neutral vocabulary (`online`, `offline`, `error`,
+  `noMonitor`, `draining`), and a member with no recognised status is omitted.
+  A client waiting for members to take traffic needs, in one read,
+  `provisioningStatus=provisioned` and every spec member `online`; `noMonitor`
+  is acceptable only for a listener without a `healthCheck` in the same read,
+  because a health-checked pool can read `noMonitor` until its first check
+  after the monitor is applied. The handler projects the field as stored and
+  does not filter it by provisioning state.
 
 ## Invariants And Guard Rails
 

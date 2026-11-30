@@ -153,6 +153,38 @@ func convertListenerListV2(in []regionv1.LoadBalancerListener) []openapi.LoadBal
 	return out
 }
 
+func convertMemberStatusListV2(in []regionv1.LoadBalancerMemberStatus) []openapi.LoadBalancerMemberStatusV2 {
+	out := make([]openapi.LoadBalancerMemberStatusV2, len(in))
+
+	for i := range in {
+		out[i] = openapi.LoadBalancerMemberStatusV2{
+			Address: in[i].Address.String(),
+			Port:    in[i].Port,
+			// The CRD and API vocabularies are the same strings by design.
+			OperatingStatus: openapi.LoadBalancerMemberOperatingStatusV2(in[i].OperatingStatus),
+		}
+	}
+
+	return out
+}
+
+func convertListenerStatusListV2(in []regionv1.LoadBalancerListenerStatus) *[]openapi.LoadBalancerListenerStatusV2 {
+	if len(in) == 0 {
+		return nil
+	}
+
+	out := make([]openapi.LoadBalancerListenerStatusV2, len(in))
+
+	for i := range in {
+		out[i] = openapi.LoadBalancerListenerStatusV2{
+			Name:    in[i].Name,
+			Members: convertMemberStatusListV2(in[i].Members),
+		}
+	}
+
+	return &out
+}
+
 func convertV2(in *regionv1.LoadBalancer) *openapi.LoadBalancerV2Read {
 	return &openapi.LoadBalancerV2Read{
 		Metadata: handlercommon.ProjectScopedReadMetadata(in, in.Spec.Tags),
@@ -165,6 +197,7 @@ func convertV2(in *regionv1.LoadBalancer) *openapi.LoadBalancerV2Read {
 			NetworkId:  in.Labels[constants.NetworkLabel],
 			VipAddress: convertIPv4Address(in.Status.VIPAddress),
 			PublicIP:   convertIPv4Address(in.Status.PublicIP),
+			Listeners:  convertListenerStatusListV2(in.Status.Listeners),
 		},
 	}
 }

@@ -4323,28 +4323,87 @@ func (p *Provider) reconcileListener(ctx context.Context, lbClient LoadBalancing
 // reconcileMembers ensures the Octavia pool membership matches the spec set.
 // It compares (Address, Port) sets, only invoking BatchUpdateMembers when they
 // differ. Returns a mutated flag so the caller can yield after the LB enters
-// PENDING_UPDATE.
-func (p *Provider) reconcileMembers(ctx context.Context, lbClient LoadBalancingInterface, loadBalancer *unikornv1.LoadBalancer, listener *unikornv1.LoadBalancerListener, poolID string) (bool, error) {
+// PENDING_UPDATE, and the live members only when they already matched, so a
+// caller never reads health from a list the update has superseded.
+func (p *Provider) reconcileMembers(ctx context.Context, lbClient LoadBalancingInterface, loadBalancer *unikornv1.LoadBalancer, listener *unikornv1.LoadBalancerListener, poolID string) ([]pools.Member, bool, error) {
 	log := log.FromContext(ctx)
 
 	live, err := lbClient.ListMembers(ctx, poolID)
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 
 	desired := buildMemberOpts(listener)
 
 	if memberSetsEqual(live, desired) {
-		return false, nil
+		return live, false, nil
 	}
 
 	log.V(1).Info("updating pool members", "loadbalancer", loadBalancer.Name, "listener", listener.Name)
 
 	if err := lbClient.BatchUpdateMembers(ctx, poolID, desired); err != nil {
-		return false, err
+		return nil, false, err
 	}
 
-	return true, nil
+	return nil, true, nil
+}
+
+// octaviaMemberOperatingStatus maps an Octavia member operating status to
+// Region's provider-neutral one, reporting false for a value it does not know.
+func octaviaMemberOperatingStatus(status string) (unikornv1.LoadBalancerMemberOperatingStatus, bool) {
+	switch status {
+	case "ONLINE":
+		return unikornv1.LoadBalancerMemberOperatingStatusOnline, true
+	case "OFFLINE":
+		return unikornv1.LoadBalancerMemberOperatingStatusOffline, true
+	case "ERROR":
+		return unikornv1.LoadBalancerMemberOperatingStatusError, true
+	case "NO_MONITOR":
+		return unikornv1.LoadBalancerMemberOperatingStatusNoMonitor, true
+	case "DRAINING":
+		return unikornv1.LoadBalancerMemberOperatingStatusDraining, true
+	}
+
+	return "", false
+}
+
+// loadBalancerListenerStatus projects the live members' health onto the spec
+// members, in spec order so an unchanged observation writes an identical
+// status. A member whose status is unrecognised is omitted rather than
+// guessed, so a client waiting for online treats it as not online.
+func loadBalancerListenerStatus(ctx context.Context, listener *unikornv1.LoadBalancerListener, live []pools.Member) unikornv1.LoadBalancerListenerStatus {
+	log := log.FromContext(ctx)
+
+	status := unikornv1.LoadBalancerListenerStatus{
+		Name:    listener.Name,
+		Members: []unikornv1.LoadBalancerMemberStatus{},
+	}
+
+	for _, member := range listener.Pool.Members {
+		address := member.Address.String()
+
+		i := slices.IndexFunc(live, func(m pools.Member) bool {
+			return m.Address == address && m.ProtocolPort == member.Port
+		})
+		if i < 0 {
+			continue
+		}
+
+		operatingStatus, ok := octaviaMemberOperatingStatus(live[i].OperatingStatus)
+		if !ok {
+			log.V(1).Info("omitting member with unrecognised operating status", "listener", listener.Name, "address", address, "port", member.Port, "operatingStatus", live[i].OperatingStatus)
+
+			continue
+		}
+
+		status.Members = append(status.Members, unikornv1.LoadBalancerMemberStatus{
+			Address:         member.Address,
+			Port:            member.Port,
+			OperatingStatus: operatingStatus,
+		})
+	}
+
+	return status
 }
 
 // reconcileMonitor ensures the Octavia health monitor for a listener's pool
@@ -4655,6 +4714,8 @@ func (p *Provider) createLoadBalancer(ctx context.Context, lbClient LoadBalancin
 		return provisioners.ErrYield
 	}
 
+	listenerStatuses := make([]unikornv1.LoadBalancerListenerStatus, 0, len(loadBalancer.Spec.Listeners))
+
 	for i := range loadBalancer.Spec.Listeners {
 		listener := &loadBalancer.Spec.Listeners[i]
 
@@ -4676,7 +4737,7 @@ func (p *Provider) createLoadBalancer(ctx context.Context, lbClient LoadBalancin
 			return err
 		}
 
-		mutated, err := p.reconcileMembers(ctx, lbClient, loadBalancer, listener, pool.ID)
+		members, mutated, err := p.reconcileMembers(ctx, lbClient, loadBalancer, listener, pool.ID)
 		if err != nil {
 			return err
 		}
@@ -4684,6 +4745,8 @@ func (p *Provider) createLoadBalancer(ctx context.Context, lbClient LoadBalancin
 		if mutated {
 			return provisioners.ErrYield
 		}
+
+		listenerStatuses = append(listenerStatuses, loadBalancerListenerStatus(ctx, listener, members))
 
 		if listener.Pool.HealthCheck != nil {
 			osMonitor, err := p.reconcileMonitor(ctx, lbClient, loadBalancer, listener, pool.ID)
@@ -4705,6 +4768,10 @@ func (p *Provider) createLoadBalancer(ctx context.Context, lbClient LoadBalancin
 	if mutated {
 		return provisioners.ErrYield
 	}
+
+	// Only a converged pass replaces the observation; every early return keeps
+	// the last one.
+	loadBalancer.Status.Listeners = listenerStatuses
 
 	return nil
 }

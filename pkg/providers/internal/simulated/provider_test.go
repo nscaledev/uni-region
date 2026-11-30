@@ -289,6 +289,59 @@ func TestCreateLoadBalancerPublicIPDisabled(t *testing.T) {
 	require.Nil(t, loadBalancer.Status.PublicIP)
 }
 
+func TestCreateLoadBalancerMemberHealth(t *testing.T) {
+	t.Parallel()
+
+	member := func(address string, port int) unikornv1.LoadBalancerMember {
+		return unikornv1.LoadBalancerMember{Address: unikornv1core.IPv4Address{IP: net.ParseIP(address).To4()}, Port: port}
+	}
+
+	memberStatus := func(address string, port int, status unikornv1.LoadBalancerMemberOperatingStatus) unikornv1.LoadBalancerMemberStatus {
+		m := member(address, port)
+
+		return unikornv1.LoadBalancerMemberStatus{Address: m.Address, Port: m.Port, OperatingStatus: status}
+	}
+
+	provider := newProvider(t)
+	loadBalancer := loadBalancerFixture("loadbalancer-health")
+	loadBalancer.Spec.RequestedVIPAddress = &unikornv1core.IPv4Address{IP: net.ParseIP("10.32.0.50").To4()}
+	loadBalancer.Spec.Listeners = []unikornv1.LoadBalancerListener{
+		{
+			Name: "web",
+			Pool: unikornv1.LoadBalancerPool{
+				Members: []unikornv1.LoadBalancerMember{member("10.32.0.11", 8080), member("10.32.0.10", 8080)},
+			},
+		},
+		{
+			Name: "api",
+			Pool: unikornv1.LoadBalancerPool{
+				Members:     []unikornv1.LoadBalancerMember{member("10.32.0.12", 9090)},
+				HealthCheck: &unikornv1.LoadBalancerHealthCheck{},
+			},
+		},
+	}
+
+	require.NoError(t, provider.CreateLoadBalancer(t.Context(), &unikornv1.Identity{}, loadBalancer))
+
+	expected := []unikornv1.LoadBalancerListenerStatus{
+		{
+			Name: "web",
+			Members: []unikornv1.LoadBalancerMemberStatus{
+				memberStatus("10.32.0.11", 8080, unikornv1.LoadBalancerMemberOperatingStatusNoMonitor),
+				memberStatus("10.32.0.10", 8080, unikornv1.LoadBalancerMemberOperatingStatusNoMonitor),
+			},
+		},
+		{
+			Name: "api",
+			Members: []unikornv1.LoadBalancerMemberStatus{
+				memberStatus("10.32.0.12", 9090, unikornv1.LoadBalancerMemberOperatingStatusOnline),
+			},
+		},
+	}
+
+	require.Equal(t, expected, loadBalancer.Status.Listeners)
+}
+
 func TestDeleteLoadBalancerIdempotent(t *testing.T) {
 	t.Parallel()
 

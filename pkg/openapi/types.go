@@ -67,6 +67,15 @@ const (
 	LoadBalancerListenerProtocolV2Udp LoadBalancerListenerProtocolV2 = "udp"
 )
 
+// Defines values for LoadBalancerMemberOperatingStatusV2.
+const (
+	LoadBalancerMemberOperatingStatusV2Draining  LoadBalancerMemberOperatingStatusV2 = "draining"
+	LoadBalancerMemberOperatingStatusV2Error     LoadBalancerMemberOperatingStatusV2 = "error"
+	LoadBalancerMemberOperatingStatusV2NoMonitor LoadBalancerMemberOperatingStatusV2 = "noMonitor"
+	LoadBalancerMemberOperatingStatusV2Offline   LoadBalancerMemberOperatingStatusV2 = "offline"
+	LoadBalancerMemberOperatingStatusV2Online    LoadBalancerMemberOperatingStatusV2 = "online"
+)
+
 // Defines values for NetworkDirection.
 const (
 	NetworkDirectionEgress  NetworkDirection = "egress"
@@ -733,6 +742,15 @@ type LoadBalancerListenerNameV2 = string
 // LoadBalancerListenerProtocolV2 The load balancer listener protocol.
 type LoadBalancerListenerProtocolV2 string
 
+// LoadBalancerListenerStatusV2 The observed status of a load balancer listener.
+type LoadBalancerListenerStatusV2 struct {
+	// Members The observed status of the listener's pool members.
+	Members []LoadBalancerMemberStatusV2 `json:"members"`
+
+	// Name The listener name.
+	Name LoadBalancerListenerNameV2 `json:"name"`
+}
+
 // LoadBalancerListenerV2 A load balancer listener.
 type LoadBalancerListenerV2 struct {
 	// AllowedCidrs A list of source IPv4 CIDRs allowed to access the listener.
@@ -752,6 +770,33 @@ type LoadBalancerListenerV2 struct {
 
 	// Protocol The load balancer listener protocol.
 	Protocol LoadBalancerListenerProtocolV2 `json:"protocol"`
+}
+
+// LoadBalancerMemberOperatingStatusV2 A load balancer pool member's operating status.
+// `online` passes its health checks.
+// `offline` is out of service.
+// `error` fails its health checks.
+// `noMonitor` was not being health-checked when observed: the steady state of a pool
+// with no health check, and briefly also of a pool whose health check was only just
+// applied, before its first check completes.
+// `draining` takes no new connections.
+type LoadBalancerMemberOperatingStatusV2 string
+
+// LoadBalancerMemberStatusV2 The observed status of a load balancer pool member.
+type LoadBalancerMemberStatusV2 struct {
+	// Address An IPv4 address.
+	Address Ipv4Address `json:"address"`
+
+	// OperatingStatus A load balancer pool member's operating status.
+	// `online` passes its health checks.
+	// `offline` is out of service.
+	// `error` fails its health checks.
+	// `noMonitor` was not being health-checked when observed: the steady state of a pool
+	// with no health check, and briefly also of a pool whose health check was only just
+	// applied, before its first check completes.
+	// `draining` takes no new connections.
+	OperatingStatus LoadBalancerMemberOperatingStatusV2 `json:"operatingStatus"`
+	Port            int                                 `json:"port"`
 }
 
 // LoadBalancerMemberV2 A load balancer pool member.
@@ -820,6 +865,15 @@ type LoadBalancerV2Spec struct {
 
 // LoadBalancerV2Status Read only status information about a load balancer.
 type LoadBalancerV2Status struct {
+	// Listeners The operating status of each listener's pool members, as observed by the last
+	// successful reconcile. It lags the provider by up to the poll period, and is
+	// absent until the load balancer has completed a successful reconcile. A spec
+	// member with no entry has no recognised status and must be treated as not online.
+	// In one read, a member is taking health-checked traffic only when
+	// `provisioningStatus` is `provisioned` and the member reads `online`; `noMonitor`
+	// counts as ready only where the same read's spec listener has no `healthCheck`.
+	Listeners *[]LoadBalancerListenerStatusV2 `json:"listeners,omitempty"`
+
 	// NetworkId The network the load balancer belongs to.
 	NetworkId string `json:"networkId"`
 

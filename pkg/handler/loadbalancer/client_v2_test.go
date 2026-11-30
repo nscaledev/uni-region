@@ -546,6 +546,125 @@ func TestGetV2ReturnsEmptyPoolMembers(t *testing.T) {
 	require.Contains(t, string(data), "\"members\":[]")
 }
 
+func getV2(t *testing.T, resource *regionv1.LoadBalancer) *openapi.LoadBalancerV2Read {
+	t.Helper()
+
+	client := loadbalancer.New(common.ClientArgs{
+		Client:    newLBFakeClientBuilder(t, resource).Build(),
+		Namespace: lbNamespace,
+	})
+
+	result, err := client.GetV2(rbac.NewContext(t.Context(), projectACL(identityapi.Read)), idstest.MustParseLoadBalancerID(lbLoadBalancerID))
+	require.NoError(t, err)
+
+	return result
+}
+
+func TestGetV2ReportsMemberHealth(t *testing.T) {
+	t.Parallel()
+
+	resource := testLoadBalancerResource(t, true)
+	resource.Status.Listeners = []regionv1.LoadBalancerListenerStatus{
+		{
+			Name: "http",
+			Members: []regionv1.LoadBalancerMemberStatus{
+				{Address: ipAddress(t, "10.0.0.11"), Port: 8080, OperatingStatus: regionv1.LoadBalancerMemberOperatingStatusOnline},
+				{Address: ipAddress(t, "10.0.0.10"), Port: 8080, OperatingStatus: regionv1.LoadBalancerMemberOperatingStatusError},
+			},
+		},
+		{
+			Name: "https",
+			Members: []regionv1.LoadBalancerMemberStatus{
+				{Address: ipAddress(t, "10.0.0.12"), Port: 8443, OperatingStatus: regionv1.LoadBalancerMemberOperatingStatusNoMonitor},
+			},
+		},
+	}
+
+	expected := []openapi.LoadBalancerListenerStatusV2{
+		{
+			Name: "http",
+			Members: []openapi.LoadBalancerMemberStatusV2{
+				{Address: "10.0.0.11", Port: 8080, OperatingStatus: openapi.LoadBalancerMemberOperatingStatusV2Online},
+				{Address: "10.0.0.10", Port: 8080, OperatingStatus: openapi.LoadBalancerMemberOperatingStatusV2Error},
+			},
+		},
+		{
+			Name: "https",
+			Members: []openapi.LoadBalancerMemberStatusV2{
+				{Address: "10.0.0.12", Port: 8443, OperatingStatus: openapi.LoadBalancerMemberOperatingStatusV2NoMonitor},
+			},
+		},
+	}
+
+	result := getV2(t, resource)
+	require.NotNil(t, result.Status.Listeners)
+	require.Equal(t, expected, *result.Status.Listeners)
+}
+
+func TestGetV2OmitsMemberHealthBeforeObservation(t *testing.T) {
+	t.Parallel()
+
+	result := getV2(t, testLoadBalancerResource(t, true))
+	require.Nil(t, result.Status.Listeners)
+}
+
+func TestGetV2ReturnsEmptyMemberHealth(t *testing.T) {
+	t.Parallel()
+
+	resource := testLoadBalancerResource(t, true)
+	resource.Status.Listeners = []regionv1.LoadBalancerListenerStatus{
+		{Name: "http", Members: []regionv1.LoadBalancerMemberStatus{}},
+	}
+
+	result := getV2(t, resource)
+	require.NotNil(t, result.Status.Listeners)
+	require.NotNil(t, (*result.Status.Listeners)[0].Members)
+	require.Empty(t, (*result.Status.Listeners)[0].Members)
+}
+
+// TestMemberOperatingStatusVocabulary pins the CRD and API operating status
+// vocabularies together: the handler converts one to the other by value.
+func TestMemberOperatingStatusVocabulary(t *testing.T) {
+	t.Parallel()
+
+	vocabulary := []struct {
+		crd regionv1.LoadBalancerMemberOperatingStatus
+		api openapi.LoadBalancerMemberOperatingStatusV2
+	}{
+		{regionv1.LoadBalancerMemberOperatingStatusOnline, openapi.LoadBalancerMemberOperatingStatusV2Online},
+		{regionv1.LoadBalancerMemberOperatingStatusOffline, openapi.LoadBalancerMemberOperatingStatusV2Offline},
+		{regionv1.LoadBalancerMemberOperatingStatusError, openapi.LoadBalancerMemberOperatingStatusV2Error},
+		{regionv1.LoadBalancerMemberOperatingStatusNoMonitor, openapi.LoadBalancerMemberOperatingStatusV2NoMonitor},
+		{regionv1.LoadBalancerMemberOperatingStatusDraining, openapi.LoadBalancerMemberOperatingStatusV2Draining},
+	}
+
+	swagger, err := openapi.GetSwagger()
+	require.NoError(t, err)
+
+	schema := swagger.Components.Schemas["loadBalancerMemberOperatingStatusV2"]
+	require.NotNil(t, schema)
+	require.Len(t, schema.Value.Enum, len(vocabulary))
+
+	members := make([]regionv1.LoadBalancerMemberStatus, len(vocabulary))
+
+	for i, v := range vocabulary {
+		members[i] = regionv1.LoadBalancerMemberStatus{Address: ipAddress(t, "10.0.0.10"), Port: 8080 + i, OperatingStatus: v.crd}
+	}
+
+	resource := testLoadBalancerResource(t, true)
+	resource.Status.Listeners = []regionv1.LoadBalancerListenerStatus{{Name: "http", Members: members}}
+
+	result := getV2(t, resource)
+	require.NotNil(t, result.Status.Listeners)
+
+	got := (*result.Status.Listeners)[0].Members
+	require.Len(t, got, len(vocabulary))
+
+	for i, v := range vocabulary {
+		require.Equal(t, v.api, got[i].OperatingStatus)
+	}
+}
+
 func testLoadBalancerWithProvisioningResult(t *testing.T, specGeneration, conditionGeneration int64, status corev1.ConditionStatus, reason unikornv1core.ProvisioningConditionReason) *regionv1.LoadBalancer {
 	t.Helper()
 

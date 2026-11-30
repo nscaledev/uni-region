@@ -396,8 +396,12 @@ func ReconcilePool(ctx context.Context, p *Provider, lbClient LoadBalancingInter
 	return p.reconcilePool(ctx, lbClient, loadBalancer, listener, loadBalancerID)
 }
 
-func ReconcileMembers(ctx context.Context, p *Provider, lbClient LoadBalancingInterface, loadBalancer *unikornv1.LoadBalancer, listener *unikornv1.LoadBalancerListener, poolID string) (bool, error) {
+func ReconcileMembers(ctx context.Context, p *Provider, lbClient LoadBalancingInterface, loadBalancer *unikornv1.LoadBalancer, listener *unikornv1.LoadBalancerListener, poolID string) ([]pools.Member, bool, error) {
 	return p.reconcileMembers(ctx, lbClient, loadBalancer, listener, poolID)
+}
+
+func OctaviaMemberOperatingStatus(status string) (unikornv1.LoadBalancerMemberOperatingStatus, bool) {
+	return octaviaMemberOperatingStatus(status)
 }
 
 func ReconcileMonitor(ctx context.Context, p *Provider, lbClient LoadBalancingInterface, loadBalancer *unikornv1.LoadBalancer, listener *unikornv1.LoadBalancerListener, poolID string) (*monitors.Monitor, error) {

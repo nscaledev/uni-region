@@ -99,6 +99,9 @@ stored objects rely on for linkage, migration, and operational coordination.
   refuses the CRD as over its cost budget. The
   generic `Server.Status.Conditions` list remains reserved for Region-owned
   lifecycle conditions.
+- `LoadBalancer` `status.listeners` is observational: each pool member's
+  operating status in the provider-neutral vocabulary. Only a successful
+  provision pass writes it; a failed or yielding pass keeps it as it was.
 - `FileStorage` carries a more explicit observed-state model than the older
   resource types. Attachment-level provisioning state, observed size, usage
   reporting, and per-policy snapshot status are part of the stored
