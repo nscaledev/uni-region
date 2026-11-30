@@ -24,6 +24,7 @@ import (
 	unikornv1 "github.com/unikorn-cloud/region/pkg/apis/unikorn/v1alpha1"
 	"github.com/unikorn-cloud/region/pkg/constants"
 	"github.com/unikorn-cloud/region/pkg/managers"
+	"github.com/unikorn-cloud/region/pkg/providers"
 	loadbalancer "github.com/unikorn-cloud/region/pkg/provisioners/managers/load-balancer"
 
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -56,7 +57,11 @@ func (*Factory) Options() coremanager.ControllerOptions {
 
 // Reconciler returns a new reconciler instance.
 func (f *Factory) Reconciler(options *options.Options, controllerOptions coremanager.ControllerOptions, manager manager.Manager) reconcile.Reconciler {
-	return coremanager.NewReconciler(options, controllerOptions, manager, f.ProvisionerCreate(loadbalancer.New))
+	// Octavia moves a load balancer underneath us -- member health and
+	// out-of-band drift -- and none of that writes to the CRD, so no watch
+	// fires.  A pass that cannot reach the cloud leaves the condition alone.
+	// See the README.
+	return coremanager.NewReconciler(options, controllerOptions, manager, f.ProvisionerCreate(loadbalancer.New), coremanager.WithPolling(), coremanager.WithTransient(providers.Transient))
 }
 
 // RegisterWatches adds any watches that would trigger a reconcile.

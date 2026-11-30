@@ -1170,6 +1170,20 @@ There are a few Octavia-specific constraints worth preserving:
 - Floating IP cleanup runs before cascade-deleting the load balancer because the
   cascade removes the VIP port that otherwise anchors the floating IP lookup.
 
+The load-balancer controller polls, so convergence and drift repair rerun every
+poll, not only on a spec change. A failed floating-IP lookup keeps the last
+observed public IP rather than clearing it, so a Neutron blip does not blank
+`status.publicIP`.
+
+Member health is projected into `status.listeners` from the member list each
+pass already reads to converge membership, so it costs no extra Octavia call.
+Octavia's `ONLINE`, `OFFLINE`, `ERROR`, `NO_MONITOR` and `DRAINING` map to
+`online`, `offline`, `error`, `noMonitor` and `draining`; any other value is
+omitted rather than guessed. Members of a pool whose monitor was just created
+can read `NO_MONITOR` until Octavia's health manager runs a check, and are
+projected as such. Only a pass that converges the whole topology writes the
+projection, so a yielding or failing pass keeps the last one.
+
 ## Caveats
 
 - This package is the convergence point of a large amount of platform policy,

@@ -462,7 +462,41 @@ func (p *Provider) CreateLoadBalancer(ctx context.Context, _ *unikornv1.Identity
 		loadBalancer.Status.PublicIP = nil
 	}
 
+	loadBalancer.Status.Listeners = simulatedListenerStatuses(loadBalancer)
+
 	return nil
+}
+
+// simulatedListenerStatuses reports every member as Octavia would once
+// settled: online behind a health check, and noMonitor without one.
+func simulatedListenerStatuses(loadBalancer *unikornv1.LoadBalancer) []unikornv1.LoadBalancerListenerStatus {
+	statuses := make([]unikornv1.LoadBalancerListenerStatus, len(loadBalancer.Spec.Listeners))
+
+	for i := range loadBalancer.Spec.Listeners {
+		listener := &loadBalancer.Spec.Listeners[i]
+
+		operatingStatus := unikornv1.LoadBalancerMemberOperatingStatusNoMonitor
+		if listener.Pool.HealthCheck != nil {
+			operatingStatus = unikornv1.LoadBalancerMemberOperatingStatusOnline
+		}
+
+		members := make([]unikornv1.LoadBalancerMemberStatus, len(listener.Pool.Members))
+
+		for j, member := range listener.Pool.Members {
+			members[j] = unikornv1.LoadBalancerMemberStatus{
+				Address:         member.Address,
+				Port:            member.Port,
+				OperatingStatus: operatingStatus,
+			}
+		}
+
+		statuses[i] = unikornv1.LoadBalancerListenerStatus{
+			Name:    listener.Name,
+			Members: members,
+		}
+	}
+
+	return statuses
 }
 
 func (p *Provider) DeleteLoadBalancer(_ context.Context, _ *unikornv1.Identity, _ *unikornv1.LoadBalancer) error {
