@@ -92,7 +92,7 @@ packages are the concrete provider implementations.
 - `providers.Transient` is the classifier a polling controller passes to core's
   `WithTransient`. It says whether an error means a provider could not be reached
   (network error, timeout, unexpected EOF, 429, any 5xx) rather than gave an
-  answer. The server controller uses it, so an outage
+  answer. The server, volume and load-balancer controllers use it, so an outage
   leaves the `Available` condition as it was. The rule lives in
   [`internal/openstack`](./internal/openstack/README.md).
 - Provider `Delete*` methods must be idempotent and must tolerate an unrealized

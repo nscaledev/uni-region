@@ -2080,6 +2080,24 @@ func TestReconcileLoadBalancerFloatingIP(t *testing.T) {
 		require.Nil(t, lb.Status.PublicIP)
 	})
 
+	t.Run("ItKeepsPublicIPOnLookupError", func(t *testing.T) {
+		t.Parallel()
+
+		lb := lb.DeepCopy()
+		lb.Spec.PublicIP = true
+		publicIP := &corev1.IPv4Address{IP: net.ParseIP("99.88.77.66").To4()}
+		lb.Status.PublicIP = publicIP.DeepCopy()
+
+		networking := mock.NewMockFloatingIPInterface(c)
+		networking.EXPECT().GetFloatingIP(t.Context(), vipPortID).Return(nil, coreerrors.ErrConsistency)
+
+		p := openstack.NewTestProvider(client, regionFixture())
+
+		err := openstack.ReconcileLoadBalancerFloatingIP(t.Context(), p, networking, lb, vipPortID)
+		require.ErrorIs(t, err, coreerrors.ErrConsistency)
+		require.Equal(t, publicIP, lb.Status.PublicIP)
+	})
+
 	t.Run("ItErrorsOnEmptyFloatingIPField", func(t *testing.T) {
 		t.Parallel()
 

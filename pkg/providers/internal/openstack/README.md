@@ -1170,6 +1170,11 @@ There are a few Octavia-specific constraints worth preserving:
 - Floating IP cleanup runs before cascade-deleting the load balancer because the
   cascade removes the VIP port that otherwise anchors the floating IP lookup.
 
+The load-balancer controller polls, so convergence and drift repair rerun every
+poll, not only on a spec change. A failed floating-IP lookup keeps the last
+observed public IP rather than clearing it, so a Neutron blip does not blank
+`status.publicIP`.
+
 ## Caveats
 
 - This package is the convergence point of a large amount of platform policy,

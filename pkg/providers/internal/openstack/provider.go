@@ -2928,15 +2928,20 @@ func (p *Provider) reconcileFloatingIP(ctx context.Context, client FloatingIPInt
 
 // reconcileLoadBalancerFloatingIP converges the floating IP attached to the
 // Octavia VIP port to match loadBalancer.Spec.PublicIP. The VIP port is
-// owned by Octavia, not a Neutron port we created ourselves.
+// owned by Octavia, not a Neutron port we created ourselves. A failed lookup
+// keeps the last observed public IP, since it says nothing about the address.
 func (p *Provider) reconcileLoadBalancerFloatingIP(ctx context.Context, client FloatingIPInterface, loadBalancer *unikornv1.LoadBalancer, vipPortID string) error {
 	log := log.FromContext(ctx)
 
 	enabled := loadBalancer.Spec.PublicIP
 
+	floatingip, err := client.GetFloatingIP(ctx, vipPortID)
+	if err != nil && !errors.Is(err, coreerrors.ErrResourceNotFound) {
+		return err
+	}
+
 	loadBalancer.Status.PublicIP = nil
 
-	floatingip, err := client.GetFloatingIP(ctx, vipPortID)
 	if err == nil {
 		if enabled {
 			log.V(1).Info("floating ip already exists")
@@ -2958,10 +2963,6 @@ func (p *Provider) reconcileLoadBalancerFloatingIP(ctx context.Context, client F
 		}
 
 		return nil
-	}
-
-	if !errors.Is(err, coreerrors.ErrResourceNotFound) {
-		return err
 	}
 
 	if !enabled {

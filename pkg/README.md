@@ -123,8 +123,9 @@ reference edges, calling providers, and cleaning up allocation/accounting
 relationships.
 
 Observation is not a separate layer. A resource whose provider moves underneath
-it — `Server` and `Volume` — is reconciled by a polling controller, and each pass
-projects the read it decided on into Kubernetes status, logs and telemetry. There
+it — `Server`, `Volume` and `LoadBalancer` — is reconciled by a polling
+controller, and each pass projects the read it decided on into Kubernetes
+status, logs and telemetry. There
 is no second process, and therefore one writer per resource. That is the
 architectural admission this platform makes: not all lifecycle truth arrives
 through controller watches, so some of it is polled — but it is polled by the
@@ -246,6 +247,15 @@ steady state and all 16 after a restart. Set it to about twice the figure: about
 90 per 10,000 servers at 100ms. The default is the node's core count, not the
 pod's limit. More CPU does not reduce the workers needed; it buys headroom for
 GC and restarts.
+
+The load-balancer controller polls too, and its scale was not measured: the
+figures above do not cover it. Its pass makes more calls in series than a
+server's: the load-balancer and floating-IP lookups, the listener list for
+orphan pruning, a pool lookup, listener lookup and member list per listener plus
+a monitor lookup per health-checked listener, then the pool list and a monitor
+list per pool for orphan pruning. One listener without a health check is eight
+calls. Its worker count follows the same rule: passes a second times latency
+times calls a pass.
 
 Most of the cost is decoding cloud lists. Reads are kept per project for up
 to a minute (see the OpenStack provider's
