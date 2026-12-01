@@ -43,5 +43,7 @@ spec:
         securityContext:
           readOnlyRootFilesystem: true
       serviceAccountName: {{ .Release.Name }}-server
+      # Allows for a 10s drain then a final metrics scrape of up to 35s.
+      terminationGracePeriodSeconds: 60
       securityContext:
         runAsNonRoot: true
