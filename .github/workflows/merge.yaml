@@ -49,6 +49,8 @@ jobs:
   # broker, so a consumer's can-i-deploy against it could only answer "unknown".
   ContractDeployment:
     runs-on: ubuntu-latest
+    outputs:
+      pacts_published: ${{ steps.publish.outcome == 'success' }}
     steps:
     - name: Checkout
       uses: actions/checkout@v4
@@ -107,6 +109,7 @@ jobs:
         CGO_LDFLAGS: "-L/usr/local/lib"
         LD_LIBRARY_PATH: "/usr/local/lib"
     - name: Publish consumer pacts under main's commit
+      id: publish
       run: make publish-pacts
       env:
         PACT_BROKER_URL: ${{ vars.PACT_BROKER_URL_DEV }}
@@ -115,7 +118,7 @@ jobs:
         BRANCH: main
         CONSUMER_VERSION: ${{ github.sha }}
     - name: Setup kind cluster
-      uses: helm/kind-action@v1
+      uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1.14.0
       with:
         cluster_name: contract-testing
     - name: Install CRDs
@@ -134,10 +137,11 @@ jobs:
   # Records development whatever verification concluded: development runs this commit either way, and
   # a failed verification shows up in consumers' can-i-deploy instead of leaving the record on an
   # older commit. Only main's tip is recorded, so overlapping merges or a re-run of an older merge
-  # can't move development back to an older commit.
+  # can't move development back to an older commit. It is skipped when main's consumer pacts were not
+  # published, so development never names a version whose uni-identity requirements the broker lacks.
   RecordDevelopment:
     needs: ContractDeployment
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.ContractDeployment.outputs.pacts_published == 'true' }}
     runs-on: ubuntu-latest
     # No concurrency group: GitHub keeps one pending job per group, so an older merge finishing
     # later would replace, and cancel, the newest commit's pending recording. Each run instead
