@@ -13,9 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# RBAC assertions for the API server ClusterRole. Reads go directly to the
-# API server, so every kind read singly needs a get permission, no kind needs
-# watch, and Secrets are only ever read.
+# Assertions on the rendered chart. Reads go directly to the API server, so
+# every kind read singly needs a get permission, no kind needs watch, and
+# Secrets are only ever read. The API server's grace period covers its
+# shutdown.
 # `make lint` runs this script.
 set -euo pipefail
 
@@ -52,5 +53,15 @@ fi
 
 # Secrets are only ever read, one GET at a time.
 [[ "$(server_verbs secrets)" == "get" ]] || die "expected only get on secrets for the server"
+
+# The API server drains for 10s (shutdownTimeout in
+# cmd/unikorn-region-controller) then serves metrics for up to 35s until a
+# final scrape (core's RunWithMetrics). A shorter grace period loses the
+# final scrape to SIGKILL.
+grace=$(yq -r '
+	select(.kind == "Deployment" and .metadata.name == "test-server") |
+	.spec.template.spec.terminationGracePeriodSeconds // 30
+' <<<"$out")
+(( grace > 45 )) || die "expected a termination grace period over 45s for the server, got ${grace}s"
 
 echo "chart render checks OK"
