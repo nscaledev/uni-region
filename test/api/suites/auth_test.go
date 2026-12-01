@@ -21,37 +21,28 @@ limitations under the License.
 package suites
 
 import (
-	"io"
+	"encoding/json"
 	"net/http"
-	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	coreopenapi "github.com/unikorn-cloud/core/pkg/openapi"
 	"github.com/unikorn-cloud/region/test/api"
 )
 
-func doRawRegionRequest(path, authorization string) (int, string) {
+func expectAccessDenied(authorization, reason string) {
 	GinkgoHelper()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		strings.TrimSuffix(config.RegionBaseURL, "/")+path, nil)
+	resp, body, err := client.DoRegionRequestWithAuthorization(ctx, client.GetListRegionsPath(config.OrgID), authorization)
 	Expect(err).NotTo(HaveOccurred())
+	Expect(resp.StatusCode).To(Equal(http.StatusUnauthorized))
 
-	req.Header.Set("Accept", "application/json")
-	if authorization != "" {
-		req.Header.Set("Authorization", authorization)
-	}
+	var apiErr coreopenapi.Error
 
-	httpClient := &http.Client{Timeout: config.RequestTimeout}
-	resp, err := httpClient.Do(req)
-	Expect(err).NotTo(HaveOccurred())
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	Expect(err).NotTo(HaveOccurred())
-
-	return resp.StatusCode, string(body)
+	Expect(json.Unmarshal(body, &apiErr)).To(Succeed())
+	Expect(apiErr.Error).To(Equal(coreopenapi.AccessDenied))
+	Expect(apiErr.ErrorDescription).To(ContainSubstring(reason))
 }
 
 var _ = Describe("Authentication Enforcement", Label("smoke"), func() {
@@ -88,23 +79,13 @@ var _ = Describe("Authentication Enforcement", Label("smoke"), func() {
 	Context("When requests include malformed Authorization headers", func() {
 		Describe("Given a bare bearer scheme without token material", func() {
 			It("should reject the request with access_denied", func() {
-				path := client.GetListRegionsPath(config.OrgID)
-				status, body := doRawRegionRequest(path, "Bearer")
-
-				Expect(status).To(Equal(http.StatusUnauthorized))
-				Expect(body).To(ContainSubstring("access_denied"))
-				Expect(body).To(ContainSubstring("authorization header malformed"))
+				expectAccessDenied("Bearer", "authorization header malformed")
 			})
 		})
 
 		Describe("Given a non-bearer Authorization scheme", func() {
 			It("should reject the request with access_denied", func() {
-				path := client.GetListRegionsPath(config.OrgID)
-				status, body := doRawRegionRequest(path, "Basic "+config.AuthToken)
-
-				Expect(status).To(Equal(http.StatusUnauthorized))
-				Expect(body).To(ContainSubstring("access_denied"))
-				Expect(body).To(ContainSubstring("authorization scheme not allowed"))
+				expectAccessDenied("Basic "+config.AuthToken, "authorization scheme not allowed")
 			})
 		})
 	})
