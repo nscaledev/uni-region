@@ -217,6 +217,7 @@ lint: $(GENDIR)
 	$(GOBIN)/golangci-lint run --timeout=10m --build-tags cloudinit ./...
 	helm lint --strict charts/region
 	./hack/check_chart_render.sh
+	./test/ci/record_development_test.sh
 
 # Validate the server OpenAPI schema is legit.
 # Regenerating and then building proves the sources and the generators agree; it
