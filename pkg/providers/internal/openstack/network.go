@@ -708,6 +708,22 @@ func (c *NetworkClient) ListServerPorts(ctx context.Context, serverID string) ([
 	return allPorts, nil
 }
 
+func (c *NetworkClient) ListNetworkPorts(ctx context.Context, networkID string) ([]ports.Port, error) {
+	_, span := traceStart(ctx, "GET /network/v2.0/ports")
+	defer span.End()
+
+	listOpts := ports.ListOpts{
+		NetworkID: networkID,
+	}
+
+	allPages, err := ports.List(c.client, listOpts).AllPages(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return ports.ExtractPorts(allPages)
+}
+
 func (c *NetworkClient) ListRouterPorts(ctx context.Context, routerID string) ([]ports.Port, error) {
 	_, span := traceStart(ctx, "GET /network/v2.0/ports")
 	defer span.End()

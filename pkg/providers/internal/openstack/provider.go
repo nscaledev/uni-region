@@ -1996,7 +1996,7 @@ func (p *Provider) deleteNetwork(ctx context.Context, networking NetworkingInter
 		log.V(1).Info("deleting subnet")
 
 		if err := networking.DeleteSubnet(ctx, subnet.ID); err != nil {
-			return err
+			return networkDeleteError(ctx, networking, subnet.NetworkID, err)
 		}
 	}
 
@@ -2004,7 +2004,7 @@ func (p *Provider) deleteNetwork(ctx context.Context, networking NetworkingInter
 		log.V(1).Info("deleting network")
 
 		if err := networking.DeleteNetwork(ctx, openstackNetwork.ID); err != nil {
-			return err
+			return networkDeleteError(ctx, networking, openstackNetwork.ID, err)
 		}
 	}
 
@@ -2023,6 +2023,44 @@ func (p *Provider) deleteNetwork(ctx context.Context, networking NetworkingInter
 	}
 
 	return nil
+}
+
+// networkDeleteError handles a failed subnet or network delete. Neutron
+// answers 409 while ports remain on the network. Those ports may have been
+// created outside the platform, so each is logged for an operator to find,
+// and the delete is retried.
+func networkDeleteError(ctx context.Context, networking PortInterface, networkID string, deleteErr error) error {
+	if !gophercloud.ResponseCodeIs(deleteErr, http.StatusConflict) {
+		return deleteErr
+	}
+
+	log := log.FromContext(ctx)
+
+	networkPorts, err := networking.ListNetworkPorts(ctx, networkID)
+	if err != nil {
+		log.Error(err, "failed to list ports blocking network delete", "openstackNetworkID", networkID)
+	}
+
+	for i := range networkPorts {
+		port := &networkPorts[i]
+
+		// Neutron removes these itself along with the subnet.
+		if port.DeviceOwner == "network:dhcp" || port.DeviceOwner == "network:distributed" {
+			continue
+		}
+
+		log.Info("port blocks network delete",
+			"openstackNetworkID", networkID,
+			"portID", port.ID,
+			"portName", port.Name,
+			"deviceOwner", port.DeviceOwner,
+			"deviceID", port.DeviceID,
+			"projectID", port.ProjectID,
+			"portStatus", port.Status,
+		)
+	}
+
+	return provisioners.Yield(unikornv1core.ConditionReasonDeprovisioning, "network is still in use by a port")
 }
 
 func volumeMetadata(identity *unikornv1.Identity, volume *unikornv1.Volume) map[string]string {

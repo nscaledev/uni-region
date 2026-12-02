@@ -90,6 +90,7 @@ type FloatingIPInterface interface {
 type PortInterface interface {
 	ListServerPorts(ctx context.Context, serverID string) ([]ports.Port, error)
 	ListRouterPorts(ctx context.Context, routerID string) ([]ports.Port, error)
+	ListNetworkPorts(ctx context.Context, networkID string) ([]ports.Port, error)
 	FindServerPorts(ctx context.Context, server *unikornv1.Server) ([]ports.Port, error)
 	CreateServerPort(ctx context.Context, server *unikornv1.Server, networkID string, securityGroupIDs []string, allowedAddressPairs []ports.AddressPair) (*ports.Port, error)
 	UpdatePort(ctx context.Context, portID string, securityGroupIDs []string, allowedAddressPairs []ports.AddressPair) (*ports.Port, error)

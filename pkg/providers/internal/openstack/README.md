@@ -621,6 +621,15 @@ The full operator procedure lives in [./ADMIN.md](./ADMIN.md).
   and the message "security group is still in use by a port", so the delete
   retries at the fixed yield interval and the status says why, instead of
   reporting an unexpected error.
+- Neutron refuses to delete a subnet or network while ports remain on it,
+  including ports created outside the platform. That 409 is likewise a yield
+  with reason `Deprovisioning` and the message "network is still in use by a
+  port". Before yielding, network delete lists the network's ports and logs
+  each blocker (port ID, name, device owner, device ID, project, status), so an
+  operator can find it without cloud admin access. The status message names no
+  port, because port and device IDs are provider internals. The DHCP and
+  distributed ports Neutron removes itself are not logged. The VLAN stays
+  allocated until the network is gone.
 - Provider networks that require VLAN segmentation use the local VLAN allocator
   because OpenStack does not allocate those IDs for us.
 - Subnet updates always send both the DNS nameserver and host route lists, so
