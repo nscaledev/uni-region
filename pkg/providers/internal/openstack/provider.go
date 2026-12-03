@@ -1977,7 +1977,9 @@ func (p *Provider) deleteNetwork(ctx context.Context, networking NetworkingInter
 			return err
 		}
 
-		if subnetInPorts(ports, subnet.ID) {
+		// A missing subnet leaves no router interface to remove: Neutron
+		// refuses to delete a subnet while a router interface is on it.
+		if subnet != nil && subnetInPorts(ports, subnet.ID) {
 			log.V(1).Info("removing subnet from router")
 
 			if err := networking.RemoveRouterInterface(ctx, router.ID, subnet.ID); err != nil {
