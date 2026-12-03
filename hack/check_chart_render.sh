@@ -53,4 +53,43 @@ fi
 # Secrets are only ever read, one GET at a time.
 [[ "$(server_verbs secrets)" == "get" ]] || die "expected only get on secrets for the server"
 
+# Each Deployment's replica count is set by <component>.replicas, the key
+# deployment wrappers override. Every Deployment spreads across nodes and has
+# a PodDisruptionBudget over the same pods.
+replicas=(
+	server=server
+	serverController=server-controller
+	identityController=identity-controller
+	networkController=network-controller
+	loadBalancerController=load-balancer-controller
+	securityGroupController=security-group-controller
+	volumeController=volume-controller
+	projectConsumer=project-consumer
+)
+sets=()
+for pair in "${replicas[@]}"; do
+	sets+=(--set "${pair%%=*}.replicas=3")
+done
+scaled=$(helm template test charts/region "${sets[@]}")
+
+# Each API server replica has its own image cache, so the default stays at one.
+[[ "$(yq -N 'select(.kind == "Deployment" and .metadata.name == "test-server") | .spec.replicas' <<<"$out")" == 1 ]] ||
+	die "expected one API server replica by default"
+
+[[ "$(yq -N -r 'select(.kind == "Deployment") | .metadata.name' <<<"$scaled" | wc -l)" -eq ${#replicas[@]} ]] ||
+	die "expected ${#replicas[@]} Deployments; give any new one a replica value and add it here"
+
+for pair in "${replicas[@]}"; do
+	app="test-${pair#*=}"
+	deployment=$(app="$app" yq 'select(.kind == "Deployment" and .metadata.name == strenv(app))' <<<"$scaled")
+	[[ "$(yq '.spec.replicas' <<<"$deployment")" == 3 ]] || die "expected ${pair%%=*}.replicas to set $app replicas"
+	[[ "$(yq -o=json -I=0 '.spec.template.spec.topologySpreadConstraints[0] | [.maxSkew, .topologyKey, .whenUnsatisfiable, .labelSelector.matchLabels.app]' <<<"$deployment")" == \
+		"[1,\"kubernetes.io/hostname\",\"ScheduleAnyway\",\"$app\"]" ]] ||
+		die "expected $app to spread its own pods across nodes, one at a time, without blocking scheduling"
+	[[ "$(app="$app" yq -N -r '
+		select(.kind == "PodDisruptionBudget" and .spec.selector.matchLabels.app == strenv(app)) |
+		.spec.maxUnavailable
+	' <<<"$scaled")" == 1 ]] || die "expected a PodDisruptionBudget for $app"
+done
+
 echo "chart render checks OK"

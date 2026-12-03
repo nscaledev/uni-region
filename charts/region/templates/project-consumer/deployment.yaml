@@ -5,7 +5,7 @@ metadata:
   labels:
     {{- include "unikorn.labels" . | nindent 4 }}
 spec:
-  replicas: 1
+  replicas: {{ .Values.projectConsumer.replicas }}
   selector:
     matchLabels:
       app: {{ .Release.Name }}-project-consumer
@@ -14,6 +14,7 @@ spec:
       labels:
         app: {{ .Release.Name }}-project-consumer
     spec:
+      {{- include "unikorn.topologySpread" (printf "%s-project-consumer" .Release.Name) | nindent 6 }}
       containers:
       - name: {{ .Release.Name }}-project-consumer
         image: {{ include "unikorn.projectConsumerImage" . }}

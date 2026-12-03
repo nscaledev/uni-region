@@ -746,10 +746,10 @@ turned on. While the controller's flag is off:
 - `ERROR` advice does not offer changing user data.
 
 Run the check below, then enable the controller's flag and wait for its rollout
-and leader-lease handover. The controller runs one replica under leader
-election, so its flag changes when the new pod takes the lease after the old
-pod has stopped. A change the old pod handled before then is recorded without
-being applied, as
+and leader-lease handover. One controller replica is active at a time, under
+leader election, so its flag changes when a new pod takes the lease after the
+old leader has stopped. A change the old leader handled before then is recorded
+without being applied, as
 in the first point above. Before turning the flag on, every managed
 Server's Nova record must hold its current user data: `UserDataRecorded=True`
 with `observedGeneration` equal to the Server's `metadata.generation` (see the

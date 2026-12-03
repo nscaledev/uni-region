@@ -5,7 +5,7 @@ metadata:
   labels:
     {{- include "unikorn.labels" . | nindent 4 }}
 spec:
-  replicas: 1
+  replicas: {{ .Values.securityGroupController.replicas }}
   selector:
     matchLabels:
       app: {{ .Release.Name }}-security-group-controller
@@ -14,6 +14,7 @@ spec:
       labels:
         app: {{ .Release.Name }}-security-group-controller
     spec:
+      {{- include "unikorn.topologySpread" (printf "%s-security-group-controller" .Release.Name) | nindent 6 }}
       containers:
       - name: {{ .Release.Name }}-security-group-controller
         image: {{ include "unikorn.securityGroupControllerImage" . }}

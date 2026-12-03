@@ -138,6 +138,10 @@ organization: nscaledev
 
 # REST server specific configuration.
 server:
+  # Number of API server replicas. Keep at one while image operations read
+  # each replica's own image cache: an image created through one replica
+  # can be missing from another's.
+  replicas: 1
   # An array of extra flags to append to the server configuration.
   extraFlags: ~
   # Allows override of the server image.
@@ -150,6 +154,9 @@ server:
 
 # Project event consumer.
 projectConsumer:
+  # Number of replicas. One is active at a time, holding a leader election
+  # Lease; the rest stand by to take over.
+  replicas: 1
   # Allow override of the controller image.
   image: ~
   # Allows resource limits to be set.
@@ -160,6 +167,9 @@ projectConsumer:
 
 # Identity controller configuration.
 identityController:
+  # Number of replicas. One is active at a time, holding a leader election
+  # Lease; the rest stand by to take over.
+  replicas: 1
   # Allow override of the controller image.
   image: ~
   # Allows resource limits to be set.
@@ -169,6 +179,9 @@ identityController:
       memory: 100Mi
 
 networkController:
+  # Number of replicas. One is active at a time, holding a leader election
+  # Lease; the rest stand by to take over.
+  replicas: 1
   # Allow override of the controller image.
   image: ~
   # Allows resource limits to be set.
@@ -178,6 +191,9 @@ networkController:
       memory: 100Mi
 
 securityGroupController:
+  # Number of replicas. One is active at a time, holding a leader election
+  # Lease; the rest stand by to take over.
+  replicas: 1
   # Allow override of the controller image.
   image: ~
   # Allows resource limits to be set.
@@ -196,6 +212,9 @@ securityGroupRuleController:
       memory: 100Mi
 
 serverController:
+  # Number of replicas. One is active at a time, holding a leader election
+  # Lease; the rest stand by to take over.
+  replicas: 1
   # Allow override of the controller image.
   image: ~
   # An array of extra flags to append to the server controller configuration.
@@ -211,6 +230,9 @@ serverController:
       memory: 100Mi
 
 loadBalancerController:
+  # Number of replicas. One is active at a time, holding a leader election
+  # Lease; the rest stand by to take over.
+  replicas: 1
   # Allow override of the controller image.
   image: ~
   # Allows resource limits to be set.
@@ -220,6 +242,9 @@ loadBalancerController:
       memory: 100Mi
 
 volumeController:
+  # Number of replicas. One is active at a time, holding a leader election
+  # Lease; the rest stand by to take over.
+  replicas: 1
   # Allow override of the controller image.
   image: ~
   # Allows resource limits to be set.
