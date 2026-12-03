@@ -19,9 +19,17 @@ Volume status without inferring attachment state from the internal claim.
 Updates replace mutable metadata and tags with optimistic locking while
 preserving Network, VolumeClass, size, claims, controller state, and any
 future allocation annotation. Delete is idempotent once started and rejects a
-Volume with an active attachment claim or resource reference until it is
+Volume with an active attachment claim or resource reference, or that any
+Server in the Volume's project lists in its spec (claimed or not), until it is
 manually detached. The delete carries UID and resource-version preconditions;
 if the Volume changed after the guard's read, the guard is re-run against a
 fresh read before retrying once, so a new claim or reference returns `403`
+(a Server asking for it is listed afresh by each run)
 and an unrelated change still deletes, with `409` reserved for a conflict that
-survives the retry.
+survives the retry. The preconditions guard the Volume only. A server create or
+update that lands between the list of askers and the delete is not caught. A
+server not yet created then reports the volume as gone (`DependencyNotFound`),
+the same as for a volume deleted after the request was saved. A booted server's
+update is not reported at all: its create checks no longer run, and no Volume is
+left to write its row. The delete itself succeeded, so the user knows the volume
+is gone.

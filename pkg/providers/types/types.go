@@ -18,6 +18,7 @@ limitations under the License.
 package types
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"maps"
@@ -312,6 +313,11 @@ type ServerCreateOptions struct {
 	// RebuildOnUserData makes a user-data change rebuild the server. When
 	// false, a changed user data is recorded without being applied.
 	RebuildOnUserData bool
+	// CreatePreconditions, when set, MUST be called by the provider once it has
+	// read afresh that the server does not exist, and before it creates or
+	// changes anything for it. A returned error MUST be returned as it is: it
+	// carries the wait or user action. Not called for a server that exists.
+	CreatePreconditions func(ctx context.Context) error
 }
 
 // ServerVolumeAttachment is the provider-neutral result of attaching a volume

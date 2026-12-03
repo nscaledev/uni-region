@@ -13,11 +13,11 @@ reason/message without continued polling. Kubernetes increments generation when
 marking a resource for deletion, so the generation predicate also enqueues
 deprovisioning.
 
-Create and update claim Volumes before their terminal Server write. A claim
-generation change may therefore reconcile before the Server exists; the
-provisioner recognizes that claim-before-create window and yields safely. The
-subsequent Server create or spec change enqueues every Volume in both the old
-and new attachment sets. A Server deletion transition also enqueues its
+The Server handler never claims a Volume; this controller does. It indexes
+Servers by the Volumes they ask for (spec) or hold a status row for, with a
+controller-runtime field index read from the cache, so finding a Volume's askers
+costs no API call. A Server create or spec change enqueues every Volume in both
+the old and new attachment sets. A Server deletion transition also enqueues its
 requested Volumes.
 
 Before provider attachment, each Volume reconciliation places its canonical

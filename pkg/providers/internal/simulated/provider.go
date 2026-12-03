@@ -285,6 +285,11 @@ func (p *Provider) GetImage(_ context.Context, organizationID identityids.Organi
 	return nil, fmt.Errorf("%w: image %s", coreerrors.ErrResourceNotFound, imageID)
 }
 
+// GetImageUncached is GetImage: the simulated provider has no cache.
+func (p *Provider) GetImageUncached(ctx context.Context, organizationID identityids.OrganizationID, imageID regionids.ImageID) (*types.Image, error) {
+	return p.GetImage(ctx, organizationID, imageID)
+}
+
 func (p *Provider) CreateImage(_ context.Context, image *types.Image, _ string) (*types.Image, error) {
 	now := time.Now().UTC()
 	created := *image
@@ -511,8 +516,26 @@ func (p *Provider) DeleteVolume(_ context.Context, _ *unikornv1.Identity, _ *uni
 	return nil
 }
 
-func (p *Provider) CreateServer(_ context.Context, _ *unikornv1.Identity, _ *unikornv1.Server, _ *types.ServerCreateOptions) (types.ServerCreateResult, error) {
+// CreateServer honours CreatePreconditions before it refuses: the simulated
+// provider holds no servers, so every server is new to it.
+func (p *Provider) CreateServer(ctx context.Context, _ *unikornv1.Identity, _ *unikornv1.Server, options *types.ServerCreateOptions) (types.ServerCreateResult, error) {
+	if options != nil && options.CreatePreconditions != nil {
+		if err := options.CreatePreconditions(ctx); err != nil {
+			return types.ServerCreateResult{}, err
+		}
+	}
+
 	return types.ServerCreateResult{}, unsupported("CreateServer")
+}
+
+// ServerKnown is always false: the simulated provider holds no servers.
+func (p *Provider) ServerKnown(_ context.Context, _ *unikornv1.Identity, _ *unikornv1.Server) (bool, error) {
+	return false, nil
+}
+
+// ServerExists is always false for the same reason.
+func (p *Provider) ServerExists(_ context.Context, _ *unikornv1.Identity, _ *unikornv1.Server) (bool, error) {
+	return false, nil
 }
 
 func (p *Provider) AttachVolume(_ context.Context, _ *unikornv1.Identity, _ *unikornv1.Server, _ *unikornv1.Volume) (*types.ServerVolumeAttachment, error) {

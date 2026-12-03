@@ -170,7 +170,11 @@ The full operator procedure lives in [./ADMIN.md](./ADMIN.md).
   | R3″ | not drifted, otherwise | done |
   | R4 | drifted, `launched_at` zero | yield |
   | R4′ | drifted, any task active | yield |
-  | R4″ | drifted, quiescent | **submit**, or recheck if the image is gone |
+  | R4″ | drifted, quiescent | **check the image** (Ready and fits the flavor, else recheck or user action required), then **submit**, or recheck if the image is gone |
+
+  The R4″ image check is the server provisioner's image gate (see its README),
+  run here because the create preconditions never run on a booted server. It also runs
+  for a user-data-only rebuild, because a rebuild reads the image.
 
   Every yielding row returns `provisioners.Yield` with a `Provisioning` reason
   and a message naming the wait, so the row a server is waiting on is readable
@@ -1037,6 +1041,20 @@ So:
   leader, an operator.
 - `UpdateServerState`, the create-retry gate's read, retires the project's
   lists before reading, so it always asks the cloud.
+
+`ServerKnown` is the server provisioner's prefilter for its create
+preconditions (see the server provisioner README's Create Preconditions
+section). It reads through the same list as `GetServer`, but never forces a
+fresh one: a list opened within `keptListTTL` answers it, found or not, and it
+lists only when none is kept. A server it misses is waited for one poll, not
+created; the create itself is guarded by `GetServer`'s fresh not-found. A token
+with no project reports not known without listing.
+
+`ServerExists` is the volume controller's check before it moves a claim off a
+holder: `GetServer`'s read, so not-found comes only from a list opened after the
+call, and it retires nothing, unlike `UpdateServerState`. A server found in a
+kept list reads as present, which can only keep a claim; any other error is
+returned, never read as absent.
 
 A not-found retires nothing: a server missing for good costs one list per read
 of it, and the rest of its project keeps the kept list. Lists are per project,

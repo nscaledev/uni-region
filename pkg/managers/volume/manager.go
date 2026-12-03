@@ -55,6 +55,16 @@ func (*Factory) Metadata() util.ServiceDescriptor {
 	return constants.ServiceDescriptor()
 }
 
+// Initialize loads the providers and indexes Servers by the Volumes they ask
+// for, so a Volume's pass finds its askers from the cache with no API call.
+func (f *Factory) Initialize(ctx context.Context, mgr manager.Manager, opts *options.Options) error {
+	if err := f.ProvidersInit.Initialize(ctx, mgr, opts); err != nil {
+		return err
+	}
+
+	return mgr.GetFieldIndexer().IndexField(ctx, &unikornv1.Server{}, volumeprovisioner.ServerVolumeIndex, volumeprovisioner.ServerVolumeIndexFunc)
+}
+
 // Options returns flags passed to the Volume provisioner.
 func (*Factory) Options() coremanager.ControllerOptions {
 	return &volumeprovisioner.Options{}

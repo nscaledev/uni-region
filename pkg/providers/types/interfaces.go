@@ -47,6 +47,11 @@ type ImageRead interface {
 	QueryImages() (ImageQuery, error)
 	// GetImage retrieves a specific image by its ID.
 	GetImage(ctx context.Context, organizationID identityids.OrganizationID, imageID regionids.ImageID) (*Image, error)
+	// GetImageUncached reads one image from the image service itself, bypassing
+	// the image cache (which the controller runs without). It returns a wrapped
+	// coreerrors.ErrResourceNotFound when the image is gone or not visible to the
+	// organization.
+	GetImageUncached(ctx context.Context, organizationID identityids.OrganizationID, imageID regionids.ImageID) (*Image, error)
 }
 
 type ImageWrite interface {
@@ -119,6 +124,21 @@ type Server interface {
 	StopServer(ctx context.Context, identity *unikornv1.Identity, server *unikornv1.Server) error
 	// DeleteServer deletes a server.
 	DeleteServer(ctx context.Context, identity *unikornv1.Identity, server *unikornv1.Server) error
+	// ServerKnown reports whether the provider's project already has the server,
+	// from the provider's kept server list when one is recent enough: it MUST NOT
+	// force a fresh read, and MUST report false when it cannot tell without
+	// reading every call (no project). A found server MAY be gone by now; a
+	// missing one MAY have been created since the list. The server provisioner
+	// only uses it to decide a precondition failure is a wait.
+	ServerKnown(ctx context.Context, identity *unikornv1.Identity, server *unikornv1.Server) (bool, error)
+	// ServerExists reports whether the provider's project has the server, read
+	// afresh: only a read begun after the call may say it does not, so a false
+	// is certain. It MUST NOT retire the provider's kept lists, as
+	// UpdateServerState does, and an unclear or failed read MUST be an error,
+	// never false. A found server MAY come from a list a minute old, which can
+	// only make a gone server read as present. The volume controller moves a
+	// claim off a holder only on false.
+	ServerExists(ctx context.Context, identity *unikornv1.Identity, server *unikornv1.Server) (bool, error)
 	// UpdateServerState checks a server's state and modifies the resource in place.
 	// Implementations MUST return ErrResourceNotFound when the provider server is
 	// absent: the server provisioner's create-retry "confirmed gone" gate depends

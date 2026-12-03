@@ -2725,6 +2725,21 @@ func (mr *MockComputeInterfaceMockRecorder) RetireServerLists() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RetireServerLists", reflect.TypeOf((*MockComputeInterface)(nil).RetireServerLists))
 }
 
+// ServerKnown mocks base method.
+func (m *MockComputeInterface) ServerKnown(ctx context.Context, server *v1alpha1.Server) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ServerKnown", ctx, server)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ServerKnown indicates an expected call of ServerKnown.
+func (mr *MockComputeInterfaceMockRecorder) ServerKnown(ctx, server any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ServerKnown", reflect.TypeOf((*MockComputeInterface)(nil).ServerKnown), ctx, server)
+}
+
 // ShowConsoleOutput mocks base method.
 func (m *MockComputeInterface) ShowConsoleOutput(ctx context.Context, id string, length *int) (string, error) {
 	m.ctrl.T.Helper()

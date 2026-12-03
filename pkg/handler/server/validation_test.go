@@ -70,7 +70,9 @@ func TestValidateServerImageForCreate(t *testing.T) {
 		wantErr string
 	}{
 		{name: "valid", image: readyValidationImage(), flavors: validationFlavors()},
-		{name: "image not ready", image: &types.Image{Status: types.ImageStatusPending}, flavors: validationFlavors(), wantErr: "image is not ready"},
+		{name: "image failed", image: &types.Image{Status: types.ImageStatusFailed}, flavors: validationFlavors(), wantErr: "image has failed"},
+		{name: "image pending is accepted", image: &types.Image{Status: types.ImageStatusPending}, flavors: validationFlavors()},
+		{name: "image creating is accepted", image: &types.Image{Status: types.ImageStatusCreating}, flavors: validationFlavors()},
 		{name: "flavor disk too small", image: &types.Image{Status: types.ImageStatusReady, SizeGiB: 80, Virtualization: types.Any}, flavors: validationFlavors(), wantErr: "disk is too small"},
 		{name: "virtualization mismatch", image: &types.Image{Status: types.ImageStatusReady, Virtualization: types.Baremetal}, flavors: validationFlavors(), wantErr: "virtualization is not compatible"},
 		{name: "virtualization not recognized", image: &types.Image{Status: types.ImageStatusReady, Virtualization: types.ImageVirtualization("paravirtualized")}, flavors: validationFlavors(), wantErr: "virtualization type is not recognized"},
@@ -121,7 +123,9 @@ func TestValidateServerImageForUpdate(t *testing.T) {
 	}{
 		{name: "valid", image: readyValidationImage(), flavors: validationFlavors()},
 		{name: "retired flavor skips compatibility checks", image: incompatibleImage, flavors: types.FlavorList{}},
-		{name: "retired flavor still requires ready image", image: &types.Image{Status: types.ImageStatusPending}, flavors: types.FlavorList{}, wantErr: "image is not ready"},
+		{name: "retired flavor still rejects failed image", image: &types.Image{Status: types.ImageStatusFailed}, flavors: types.FlavorList{}, wantErr: "image has failed"},
+		{name: "image pending is accepted", image: &types.Image{Status: types.ImageStatusPending}, flavors: validationFlavors()},
+		{name: "image creating is accepted", image: &types.Image{Status: types.ImageStatusCreating}, flavors: validationFlavors()},
 		{name: "offered flavor still enforces compatibility", image: incompatibleImage, flavors: types.FlavorList{{ID: validationFlavorID, Disk: resource.NewScaledQuantity(40, resource.Giga), Architecture: types.X86_64}}, wantErr: "architecture is not compatible"},
 	}
 

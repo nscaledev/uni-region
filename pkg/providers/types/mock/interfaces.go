@@ -149,6 +149,21 @@ func (mr *MockImageReadMockRecorder) GetImage(ctx, organizationID, imageID any) 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetImage", reflect.TypeOf((*MockImageRead)(nil).GetImage), ctx, organizationID, imageID)
 }
 
+// GetImageUncached mocks base method.
+func (m *MockImageRead) GetImageUncached(ctx context.Context, organizationID ids.OrganizationID, imageID ids0.ImageID) (*types.Image, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetImageUncached", ctx, organizationID, imageID)
+	ret0, _ := ret[0].(*types.Image)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetImageUncached indicates an expected call of GetImageUncached.
+func (mr *MockImageReadMockRecorder) GetImageUncached(ctx, organizationID, imageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetImageUncached", reflect.TypeOf((*MockImageRead)(nil).GetImageUncached), ctx, organizationID, imageID)
+}
+
 // QueryImages mocks base method.
 func (m *MockImageRead) QueryImages() (types.ImageQuery, error) {
 	m.ctrl.T.Helper()
@@ -579,6 +594,36 @@ func (m *MockServer) RebootServer(ctx context.Context, identity *v1alpha1.Identi
 func (mr *MockServerMockRecorder) RebootServer(ctx, identity, server, hard any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RebootServer", reflect.TypeOf((*MockServer)(nil).RebootServer), ctx, identity, server, hard)
+}
+
+// ServerExists mocks base method.
+func (m *MockServer) ServerExists(ctx context.Context, identity *v1alpha1.Identity, server *v1alpha1.Server) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ServerExists", ctx, identity, server)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ServerExists indicates an expected call of ServerExists.
+func (mr *MockServerMockRecorder) ServerExists(ctx, identity, server any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ServerExists", reflect.TypeOf((*MockServer)(nil).ServerExists), ctx, identity, server)
+}
+
+// ServerKnown mocks base method.
+func (m *MockServer) ServerKnown(ctx context.Context, identity *v1alpha1.Identity, server *v1alpha1.Server) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ServerKnown", ctx, identity, server)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ServerKnown indicates an expected call of ServerKnown.
+func (mr *MockServerMockRecorder) ServerKnown(ctx, identity, server any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ServerKnown", reflect.TypeOf((*MockServer)(nil).ServerKnown), ctx, identity, server)
 }
 
 // StartServer mocks base method.
@@ -1107,6 +1152,21 @@ func (mr *MockProviderMockRecorder) GetImage(ctx, organizationID, imageID any) *
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetImage", reflect.TypeOf((*MockProvider)(nil).GetImage), ctx, organizationID, imageID)
 }
 
+// GetImageUncached mocks base method.
+func (m *MockProvider) GetImageUncached(ctx context.Context, organizationID ids.OrganizationID, imageID ids0.ImageID) (*types.Image, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetImageUncached", ctx, organizationID, imageID)
+	ret0, _ := ret[0].(*types.Image)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetImageUncached indicates an expected call of GetImageUncached.
+func (mr *MockProviderMockRecorder) GetImageUncached(ctx, organizationID, imageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetImageUncached", reflect.TypeOf((*MockProvider)(nil).GetImageUncached), ctx, organizationID, imageID)
+}
+
 // ListExternalNetworks mocks base method.
 func (m *MockProvider) ListExternalNetworks(ctx context.Context) (types.ExternalNetworks, error) {
 	m.ctrl.T.Helper()
@@ -1164,6 +1224,36 @@ func (m *MockProvider) Region(ctx context.Context) (*v1alpha1.Region, error) {
 func (mr *MockProviderMockRecorder) Region(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Region", reflect.TypeOf((*MockProvider)(nil).Region), ctx)
+}
+
+// ServerExists mocks base method.
+func (m *MockProvider) ServerExists(ctx context.Context, identity *v1alpha1.Identity, server *v1alpha1.Server) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ServerExists", ctx, identity, server)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ServerExists indicates an expected call of ServerExists.
+func (mr *MockProviderMockRecorder) ServerExists(ctx, identity, server any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ServerExists", reflect.TypeOf((*MockProvider)(nil).ServerExists), ctx, identity, server)
+}
+
+// ServerKnown mocks base method.
+func (m *MockProvider) ServerKnown(ctx context.Context, identity *v1alpha1.Identity, server *v1alpha1.Server) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ServerKnown", ctx, identity, server)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ServerKnown indicates an expected call of ServerKnown.
+func (mr *MockProviderMockRecorder) ServerKnown(ctx, identity, server any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ServerKnown", reflect.TypeOf((*MockProvider)(nil).ServerKnown), ctx, identity, server)
 }
 
 // StartServer mocks base method.

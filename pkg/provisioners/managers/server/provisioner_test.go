@@ -18,6 +18,7 @@ package server_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -27,9 +28,11 @@ import (
 
 	unikornv1core "github.com/unikorn-cloud/core/pkg/apis/unikorn/v1alpha1"
 	coreclient "github.com/unikorn-cloud/core/pkg/client"
+	coreconstants "github.com/unikorn-cloud/core/pkg/constants"
 	"github.com/unikorn-cloud/core/pkg/provisioners"
 	regionv1 "github.com/unikorn-cloud/region/pkg/apis/unikorn/v1alpha1"
 	"github.com/unikorn-cloud/region/pkg/constants"
+	"github.com/unikorn-cloud/region/pkg/ids/idstest"
 	mockproviders "github.com/unikorn-cloud/region/pkg/providers/mock"
 	"github.com/unikorn-cloud/region/pkg/providers/types"
 	mocktypes "github.com/unikorn-cloud/region/pkg/providers/types/mock"
@@ -120,24 +123,6 @@ func testProvisionClientWithInterceptor(t *testing.T, funcs interceptor.Funcs, o
 		Build()
 }
 
-func TestProvisionProviderCreateGateRemaining(t *testing.T) {
-	t.Parallel()
-
-	ctrl := gomock.NewController(t)
-
-	provider := mocktypes.NewMockProvider(ctrl)
-
-	providers := mockproviders.NewMockProviders(ctrl)
-	providers.EXPECT().LookupCloud(testRegionID).Return(provider, nil)
-
-	server := testProvisionServer(withProviderCreateGate(""))
-	cli := testProvisionClient(t, server, testProvisionIdentity())
-
-	prov := serverprovisioner.NewForTest(server, providers, nil)
-	err := prov.Provision(coreclient.NewContext(t.Context(), cli))
-	require.ErrorIs(t, err, provisioners.ErrYield)
-}
-
 func TestProvisionProviderCreateGateSatisfied(t *testing.T) {
 	t.Parallel()
 
@@ -176,6 +161,180 @@ func TestProvisionSkipsTheGateOnceBooted(t *testing.T) {
 	providers.EXPECT().LookupCloud(testRegionID).Return(provider, nil)
 
 	cli := testProvisionClient(t, server, testProvisionIdentity())
+
+	prov := serverprovisioner.NewForTest(server, providers, nil)
+	require.NoError(t, prov.Provision(coreclient.NewContext(t.Context(), cli)))
+}
+
+// provisionWithKnown runs a pass on a server with an unmet gate, with the
+// provider's kept list answering known.
+func provisionWithKnown(t *testing.T, server *regionv1.Server, known bool, lookupErr error, expect func(*mocktypes.MockProvider)) error {
+	t.Helper()
+
+	ctrl := gomock.NewController(t)
+
+	provider := mocktypes.NewMockProvider(ctrl)
+	provider.EXPECT().ServerKnown(gomock.Any(), gomock.Any(), server).Return(known, lookupErr)
+
+	if expect != nil {
+		expect(provider)
+	}
+
+	providers := mockproviders.NewMockProviders(ctrl)
+	providers.EXPECT().LookupCloud(testRegionID).Return(provider, nil)
+
+	cli := testProvisionClient(t, server, testProvisionIdentity())
+
+	prov := serverprovisioner.NewForTest(server, providers, nil)
+
+	return prov.Provision(coreclient.NewContext(t.Context(), cli))
+}
+
+// TestProvisionCarriesOnWhenNovaHasTheServer pins that a failed precondition is
+// ignored for a server the provider's kept list has: a create is not repeated,
+// so the build, and a failed create awaiting its retry, must reach the provider.
+func TestProvisionCarriesOnWhenNovaHasTheServer(t *testing.T) {
+	t.Parallel()
+
+	server := testProvisionServer(withProviderCreateGate(""))
+
+	err := provisionWithKnown(t, server, true, nil, func(provider *mocktypes.MockProvider) {
+		provider.EXPECT().CreateServer(gomock.Any(), gomock.Any(), server, gomock.Any()).Return(types.ServerCreateResult{PortConverged: true}, nil)
+	})
+	require.NoError(t, err)
+}
+
+// TestProvisionWaitsWhenNovaHasNoServer pins that the unmet gate holds a server
+// the list does not have, and that a stored ScheduledAt is not taken for Nova
+// having it: only the provider's list says so.
+func TestProvisionWaitsWhenNovaHasNoServer(t *testing.T) {
+	t.Parallel()
+
+	server := testProvisionServer(withProviderCreateGate(""))
+	server.Status.ScheduledAt = &metav1.Time{Time: time.Now()}
+
+	err := provisionWithKnown(t, server, false, nil, nil)
+	require.ErrorIs(t, err, provisioners.ErrYield)
+}
+
+// TestProvisionReturnsALookupError pins that a list that cannot be read is
+// neither a wait nor a pass.
+var errLookup = errors.New("nova is down")
+
+func TestProvisionReturnsALookupError(t *testing.T) {
+	t.Parallel()
+
+	server := testProvisionServer(withProviderCreateGate(""))
+
+	err := provisionWithKnown(t, server, true, errLookup, nil)
+	require.ErrorIs(t, err, errLookup)
+}
+
+// TestProvisionPassesThePreconditionsToTheProvider pins that the provider is
+// given the same check to run before it creates, and that what it returns is
+// the check's own error: a yield stays a yield.
+func TestProvisionPassesThePreconditionsToTheProvider(t *testing.T) {
+	t.Parallel()
+
+	server := testProvisionServer(withProviderCreateGate(""))
+
+	err := provisionWithKnown(t, server, true, nil, func(provider *mocktypes.MockProvider) {
+		provider.EXPECT().CreateServer(gomock.Any(), gomock.Any(), server, gomock.Any()).DoAndReturn(
+			func(ctx context.Context, _ *regionv1.Identity, _ *regionv1.Server, options *types.ServerCreateOptions) (types.ServerCreateResult, error) {
+				require.NotNil(t, options.CreatePreconditions)
+
+				return types.ServerCreateResult{}, options.CreatePreconditions(ctx)
+			})
+	})
+	require.ErrorIs(t, err, provisioners.ErrYield)
+}
+
+// withFailedImage gives the server an image the image service reports Failed.
+func withFailedImage(server *regionv1.Server) {
+	server.Labels[coreconstants.OrganizationLabel] = gateOrganizationID
+	server.Spec.FlavorID = idstest.MustParseFlavorID(gateFlavorID)
+	server.Spec.Image = &regionv1.ServerImage{ID: idstest.MustParseImageID(gateImageID)}
+}
+
+func expectFailedImage(provider *mocktypes.MockProvider) {
+	provider.EXPECT().GetImageUncached(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(&types.Image{ID: gateImageID, Status: types.ImageStatusFailed}, nil)
+}
+
+// TestProvisionReportsAFailedImageWhenNovaHasNoServer pins that the cache pass
+// returns the precondition verdict as it is: a Failed image is user action
+// required. Core polls the resource after it, so a verdict from a stale kept
+// list clears on the next poll.
+func TestProvisionReportsAFailedImageWhenNovaHasNoServer(t *testing.T) {
+	t.Parallel()
+
+	server := testProvisionServer(withFailedImage)
+
+	err := provisionWithKnown(t, server, false, nil, expectFailedImage)
+
+	var perr *provisioners.Error
+
+	require.ErrorAs(t, err, &perr)
+	require.ErrorIs(t, err, provisioners.ErrUserActionRequired)
+	require.NotErrorIs(t, err, provisioners.ErrRecheck)
+	require.Equal(t, unikornv1core.ConditionReasonErrored, perr.Reason())
+	require.Contains(t, perr.Message(), "has failed; select a different image")
+}
+
+// TestProvisionReportsAGoneVolumeWhenNovaHasNoServer pins that a volume that no
+// longer exists stays terminal when the provider's list has no server.
+func TestProvisionReportsAGoneVolumeWhenNovaHasNoServer(t *testing.T) {
+	t.Parallel()
+
+	server := testProvisionServer()
+	server.Spec.Volumes = []regionv1.ServerVolumeSpec{{ID: "gone-volume"}}
+
+	err := provisionWithKnown(t, server, false, nil, nil)
+
+	require.ErrorIs(t, err, provisioners.ErrTerminal)
+}
+
+// TestProvisionPreconditionsReportAFailedImageToTheProvider pins that the check
+// handed to the provider returns the image verdict as it is.
+func TestProvisionPreconditionsReportAFailedImageToTheProvider(t *testing.T) {
+	t.Parallel()
+
+	server := testProvisionServer(withFailedImage)
+
+	err := provisionWithKnown(t, server, true, nil, func(provider *mocktypes.MockProvider) {
+		provider.EXPECT().GetImageUncached(gomock.Any(), gomock.Any(), gomock.Any()).
+			Return(&types.Image{ID: gateImageID, Status: types.ImageStatusFailed}, nil).Times(2)
+		provider.EXPECT().CreateServer(gomock.Any(), gomock.Any(), server, gomock.Any()).DoAndReturn(
+			func(ctx context.Context, _ *regionv1.Identity, _ *regionv1.Server, options *types.ServerCreateOptions) (types.ServerCreateResult, error) {
+				return types.ServerCreateResult{}, options.CreatePreconditions(ctx)
+			})
+	})
+	require.ErrorIs(t, err, provisioners.ErrUserActionRequired)
+}
+
+// TestProvisionCarriesOnPastAHeldVolumeWhenNovaHasTheServer pins that a volume
+// another server holds is no reason to stop a server Nova already has.
+func TestProvisionCarriesOnPastAHeldVolumeWhenNovaHasTheServer(t *testing.T) {
+	t.Parallel()
+
+	server := testProvisionServer()
+	server.Spec.Volumes = []regionv1.ServerVolumeSpec{{ID: "volume-1"}}
+
+	held := &regionv1.Volume{}
+	held.Name = "volume-1"
+	held.Namespace = server.Namespace
+	held.Spec.ClaimRef = &regionv1.VolumeClaimRef{Kind: regionv1.VolumeClaimKindServer, ID: "another-server"}
+
+	ctrl := gomock.NewController(t)
+
+	provider := mocktypes.NewMockProvider(ctrl)
+	provider.EXPECT().ServerKnown(gomock.Any(), gomock.Any(), server).Return(true, nil)
+	provider.EXPECT().CreateServer(gomock.Any(), gomock.Any(), server, gomock.Any()).Return(types.ServerCreateResult{PortConverged: true}, nil)
+
+	providers := mockproviders.NewMockProviders(ctrl)
+	providers.EXPECT().LookupCloud(testRegionID).Return(provider, nil)
+
+	cli := testProvisionClient(t, server, held, testProvisionIdentity())
 
 	prov := serverprovisioner.NewForTest(server, providers, nil)
 	require.NoError(t, prov.Provision(coreclient.NewContext(t.Context(), cli)))

@@ -71,6 +71,7 @@ func TestProvision_RefusedRecordReleasesConsumedReferences(t *testing.T) {
 		Return(gophercloud.ErrUnexpectedResponseCode{Actual: http.StatusConflict})
 
 	provider := mocktypes.NewMockProvider(ctrl)
+	expectReadyImage(provider)
 	provider.EXPECT().CreateServer(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		DoAndReturn(func(ctx context.Context, _ *regionv1.Identity, server *regionv1.Server, _ *types.ServerCreateOptions) (types.ServerCreateResult, error) {
 			err := openstack.ReconcileServerImage(ctx, compute, server, withUserDataHash(novaRebuildServer("ACTIVE", rebuildNewImageID), ""))
@@ -141,6 +142,7 @@ func TestUserDataRecordSurvivesStatusWriteFailure(t *testing.T) {
 			}
 
 			provider := mocktypes.NewMockProvider(ctrl)
+			expectReadyImage(provider)
 			provider.EXPECT().CreateServer(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(2).
 				DoAndReturn(func(ctx context.Context, _ *regionv1.Identity, server *regionv1.Server, _ *types.ServerCreateOptions) (types.ServerCreateResult, error) {
 					server.Status.PrivateIP = &privateIP
@@ -214,4 +216,11 @@ func TestUserDataRecordSurvivesStatusWriteFailure(t *testing.T) {
 			requireNoImageRowStamp(t, stored)
 		})
 	}
+}
+
+// expectReadyImage lets the server gate's image check pass.
+func expectReadyImage(provider *mocktypes.MockProvider) {
+	provider.EXPECT().GetImageUncached(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(&types.Image{Status: types.ImageStatusReady}, nil).AnyTimes()
+	provider.EXPECT().Flavors(gomock.Any()).Return(types.FlavorList{}, nil).AnyTimes()
 }

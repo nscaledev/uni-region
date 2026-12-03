@@ -67,15 +67,96 @@ This is the clearest controller-side expression of the lifecycle DAG model:
 - cloud-init augmentation translates higher-level SSH CA semantics into machine
   bootstrap material
 
-The readiness of the identity, networks and security groups, and the
-provider-create gates, are checked only until the server first boots
-(`status.provisionedAt`). They protect a create. The controller polls, so on a
-booted server the same check would run every period, and a security group
-briefly not ready — mid rule edit — would mark every server on it waiting and
-skip their observation. After boot the provider reports what the gate used to:
-a security group added to the spec that Neutron does not have yet fails the pass
-like any other answer from the cloud, reported at the poll rate; see
-[`pkg/providers/internal/openstack`](../../providers/internal/openstack/README.md).
+### Create preconditions
+
+`checkCreatePreconditions` is what a create needs: the identity, networks and
+security groups ready, then the provider-create gates satisfied. The check is
+cheap cache reads, the gates last. It protects a create, and is not the answer
+for a server Nova already has: the controller polls, so on such a server it would
+run every period, and a security group briefly not ready (mid rule edit) would
+mark every server on it waiting and skip their observation.
+
+Nothing stored says whether Nova has a server. `status.scheduledAt` feeds only
+the scheduling histogram (`transitions.go`) and is never read to decide this. So
+the decision is the provider's, in two places:
+
+- `Provision`, while `status.provisionedAt` is nil, runs the check against the
+  cache. A pass carries on as before. A failure asks the provider
+  `ServerKnown`, which reads the project's kept server list (never forcing a
+  fresh one; see the OpenStack provider's
+  [Kept Lists](../../providers/internal/openstack/README.md#kept-lists)).
+  - Not found: the failure is returned as it is (terminal, user action,
+    recheck or yield). Core polls the resource at the slot after any of them,
+    so a verdict read from a stale list clears on the next poll.
+  - Found: the failure is ignored and the pass goes on to the create retry
+    handler and `CreateServer`. The retry handler MUST run when the server is
+    found: a failed create that Nova holds is deleted and retried from there,
+    and its gates are reset, so it would otherwise wait for ever.
+  - Lookup error: returned.
+- `ServerCreateOptions.CreatePreconditions` is the same check; `CreateServer`
+  runs it once a fresh read says Nova has no such server, before the port, the
+  floating IP or the placement preflight, and returns its errors as they are
+  (user action and terminal stay). A server Nova has never reaches it.
+
+A kept list can be a minute old, so `ServerKnown` can be wrong either way, and
+both are safe. A server that is gone but still listed carries on to the
+provider, whose fresh read finds it missing and runs the check. A server just
+created but not listed shows a failing check's verdict for one poll: a create
+retires the project's lists, so the next pass lists afresh and finds it. A token with no project keeps no list;
+the server is then not known.
+
+### Image gate
+
+The API accepts an image that is still uploading or converting, so the server
+controller waits for it. `types.CheckServerImage` reads the image straight from
+the image service (`GetImageUncached`; the image cache is off in the controller)
+and runs last of the create preconditions, the only one that reads the cloud,
+and again before the rebuild submit in the OpenStack provider, because the
+preconditions never run on a booted server. In `Provision` an image verdict that
+needs the user or is terminal is returned as it is; the provider's own run of
+the preconditions, before it creates, returns it the same way:
+
+| Image | Result |
+| --- | --- |
+| Ready and fits the flavor | proceed |
+| Pending or Creating | `Recheck(DependencyNotReady)`, at the poll slot |
+| Failed (Glance killed, deleted, pending delete or deactivated) | `UserActionRequired(Errored)`: select a different image |
+| Ready but architecture, disk or virtualization does not fit | `UserActionRequired(Errored)` |
+| Gone, or one the client filters out (schema or signature checks, not the organization's) | `Terminal(DependencyNotFound)`: "not available", as the image may exist but be unusable |
+
+Not `provisioners.DependencyNotReady`: that is a 10s yield, and only the image
+service can clear this wait. Not `DependencyFailed`: core reports it as a
+provisioning status and callers would poll forever. The controller polls, so a
+reactivated image passes on the next poll. The fit check lives here, not only in
+the API, because an uploading image reports size 0 and passes the API check. A
+flavor the region no longer offers skips the fit check, as an update does.
+
+### Volume precondition
+
+The create preconditions wait for every Volume the server asks for to be claimed
+by it. Only the Volume controller writes claims, and granting never reads this
+server's condition, so the wait cannot deadlock it. They run only for a server
+Nova does not have; the Volume controller's waiting row on the server is the
+report after that.
+
+| Volume | Result |
+| --- | --- |
+| Claimed by this server | proceed |
+| Claimed by another server | `Recheck(DependencyNotReady, "volume V is held by another server")` |
+| Not yet claimed | `Yield(DependencyNotReady, "waiting for volume V to be claimed")` (10s: the Volume controller claims within seconds) |
+| Gone or being deleted | `Terminal(DependencyNotFound)` |
+
+A server is not guaranteed to have every volume claimed when it boots: the
+Volume controller can move a claim to an older asker just before the holder's
+create is sent, and the newer server then boots without the volume. See the
+Volume controller's
+[Claims](../volume/README.md#claims) section.
+
+A volume held by another server is a Recheck, not `provisioners.DependencyNotReady`:
+only another service can clear the wait, so it is polled at the poll slot, not a
+10s yield. The controller
+reads Volumes from the cache (the server-controller role has list/watch on
+volumes for this).
 
 References to resources the spec no longer names are released when the provider
 reports the port converged (`ServerCreateResult.PortConverged`), and only then:
