@@ -21,7 +21,6 @@ limitations under the License.
 package suites
 
 import (
-	"encoding/json"
 	"net/http"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -34,13 +33,10 @@ import (
 func expectAccessDenied(authorization, reason string) {
 	GinkgoHelper()
 
-	resp, body, err := client.DoRegionRequestWithAuthorization(ctx, client.GetListRegionsPath(config.OrgID), authorization)
+	resp, apiErr, err := client.DoRegionRequestWithAuthorization(ctx, client.GetListRegionsPath(config.OrgID), authorization)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(resp.StatusCode).To(Equal(http.StatusUnauthorized))
-
-	var apiErr coreopenapi.Error
-
-	Expect(json.Unmarshal(body, &apiErr)).To(Succeed())
+	Expect(apiErr).NotTo(BeNil())
 	Expect(apiErr.Error).To(Equal(coreopenapi.AccessDenied))
 	Expect(apiErr.ErrorDescription).To(ContainSubstring(reason))
 }
@@ -76,7 +72,7 @@ var _ = Describe("Authentication Enforcement", Label("smoke"), func() {
 		})
 	})
 
-	Context("When requests include malformed Authorization headers", func() {
+	Context("When requests include malformed or non-bearer Authorization headers", func() {
 		Describe("Given a bare bearer scheme without token material", func() {
 			It("should reject the request with access_denied", func() {
 				expectAccessDenied("Bearer", "authorization header malformed")

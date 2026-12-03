@@ -222,7 +222,8 @@ func (c *APIClient) DoInternalRegionRequest(ctx context.Context, method, path st
 
 // DoRegionRequestWithAuthorization sends a GET to the Region API with the Authorization
 // header set verbatim, so tests can send headers the typed client cannot build.
-func (c *APIClient) DoRegionRequestWithAuthorization(ctx context.Context, path, authorization string) (*http.Response, []byte, error) {
+// It returns the decoded OpenAPI error for any non-2xx response, and nil otherwise.
+func (c *APIClient) DoRegionRequestWithAuthorization(ctx context.Context, path, authorization string) (*http.Response, *coreapi.Error, error) {
 	fullURL := strings.TrimSuffix(c.config.RegionBaseURL, "/") + path
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
@@ -241,12 +242,17 @@ func (c *APIClient) DoRegionRequestWithAuthorization(ctx context.Context, path, 
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return resp, nil, fmt.Errorf("reading response: %w", err)
+	if resp.StatusCode < 300 {
+		return resp, nil, nil
 	}
 
-	return resp, respBody, nil
+	var apiErr coreapi.Error
+
+	if err := json.NewDecoder(resp.Body).Decode(&apiErr); err != nil {
+		return resp, nil, fmt.Errorf("decoding error response: %w", err)
+	}
+
+	return resp, &apiErr, nil
 }
 
 // NewAPIClient creates a new Region API client.
