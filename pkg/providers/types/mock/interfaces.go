@@ -149,21 +149,6 @@ func (mr *MockImageReadMockRecorder) GetImage(ctx, organizationID, imageID any) 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetImage", reflect.TypeOf((*MockImageRead)(nil).GetImage), ctx, organizationID, imageID)
 }
 
-// GetImageUncached mocks base method.
-func (m *MockImageRead) GetImageUncached(ctx context.Context, organizationID ids.OrganizationID, imageID ids0.ImageID) (*types.Image, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetImageUncached", ctx, organizationID, imageID)
-	ret0, _ := ret[0].(*types.Image)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetImageUncached indicates an expected call of GetImageUncached.
-func (mr *MockImageReadMockRecorder) GetImageUncached(ctx, organizationID, imageID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetImageUncached", reflect.TypeOf((*MockImageRead)(nil).GetImageUncached), ctx, organizationID, imageID)
-}
-
 // QueryImages mocks base method.
 func (m *MockImageRead) QueryImages() (types.ImageQuery, error) {
 	m.ctrl.T.Helper()
@@ -1150,21 +1135,6 @@ func (m *MockProvider) GetImage(ctx context.Context, organizationID ids.Organiza
 func (mr *MockProviderMockRecorder) GetImage(ctx, organizationID, imageID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetImage", reflect.TypeOf((*MockProvider)(nil).GetImage), ctx, organizationID, imageID)
-}
-
-// GetImageUncached mocks base method.
-func (m *MockProvider) GetImageUncached(ctx context.Context, organizationID ids.OrganizationID, imageID ids0.ImageID) (*types.Image, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetImageUncached", ctx, organizationID, imageID)
-	ret0, _ := ret[0].(*types.Image)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetImageUncached indicates an expected call of GetImageUncached.
-func (mr *MockProviderMockRecorder) GetImageUncached(ctx, organizationID, imageID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetImageUncached", reflect.TypeOf((*MockProvider)(nil).GetImageUncached), ctx, organizationID, imageID)
 }
 
 // ListExternalNetworks mocks base method.

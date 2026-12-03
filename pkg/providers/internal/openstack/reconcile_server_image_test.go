@@ -1350,7 +1350,7 @@ func TestReconcileServerImageRefusesUnusableImageBeforeRebuild(t *testing.T) {
 			client := mock.NewMockServerObservationInterface(ctrl)
 
 			provider := typesmock.NewMockProvider(ctrl)
-			provider.EXPECT().GetImageUncached(gomock.Any(), gomock.Any(), gomock.Any()).Return(tc.image, nil)
+			provider.EXPECT().GetImage(gomock.Any(), gomock.Any(), gomock.Any()).Return(tc.image, nil)
 			provider.EXPECT().Flavors(gomock.Any()).Return(flavors, nil).AnyTimes()
 
 			server := desiredRebuildServer()

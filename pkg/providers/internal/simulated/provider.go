@@ -285,11 +285,6 @@ func (p *Provider) GetImage(_ context.Context, organizationID identityids.Organi
 	return nil, fmt.Errorf("%w: image %s", coreerrors.ErrResourceNotFound, imageID)
 }
 
-// GetImageUncached is GetImage: the simulated provider has no cache.
-func (p *Provider) GetImageUncached(ctx context.Context, organizationID identityids.OrganizationID, imageID regionids.ImageID) (*types.Image, error) {
-	return p.GetImage(ctx, organizationID, imageID)
-}
-
 func (p *Provider) CreateImage(_ context.Context, image *types.Image, _ string) (*types.Image, error) {
 	now := time.Now().UTC()
 	created := *image

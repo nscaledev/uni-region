@@ -45,13 +45,11 @@ type ImageRead interface {
 	// QueryImages gives you a handle to a query builder, so you can ask for a list of images.
 	// It might return an error if this provider doesn't support querying images.
 	QueryImages() (ImageQuery, error)
-	// GetImage retrieves a specific image by its ID.
-	GetImage(ctx context.Context, organizationID identityids.OrganizationID, imageID regionids.ImageID) (*Image, error)
-	// GetImageUncached reads one image from the image service itself, bypassing
-	// the image cache (which the controller runs without). It returns a wrapped
+	// GetImage reads one image from the image service itself, not from any
+	// cache, so it sees writes made through every replica. It returns a wrapped
 	// coreerrors.ErrResourceNotFound when the image is gone or not visible to the
 	// organization.
-	GetImageUncached(ctx context.Context, organizationID identityids.OrganizationID, imageID regionids.ImageID) (*Image, error)
+	GetImage(ctx context.Context, organizationID identityids.OrganizationID, imageID regionids.ImageID) (*Image, error)
 }
 
 type ImageWrite interface {

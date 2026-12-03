@@ -165,19 +165,27 @@ func New(ctx context.Context, initClient client.Client, runtimeClient client.Cli
 	p.openstack.install(bootstrapState)
 
 	if opts.WarmImageCache {
-		imageCacheOptions := &cache.RefreshAheadCacheOptions{
-			RefreshPeriod: time.Minute,
-		}
-
-		imageCache := cache.NewRefreshAheadCache[types.Image](p.imageRefresh, imageCacheOptions)
-		if err := imageCache.Run(ctx); err != nil {
+		if err := p.runImageCache(ctx, time.Minute); err != nil {
 			return nil, err
 		}
-
-		p.imageCache = imageCache
 	}
 
 	return p, nil
+}
+
+func (p *Provider) runImageCache(ctx context.Context, refreshPeriod time.Duration) error {
+	imageCacheOptions := &cache.RefreshAheadCacheOptions{
+		RefreshPeriod: refreshPeriod,
+	}
+
+	imageCache := cache.NewRefreshAheadCache[types.Image](p.imageRefresh, imageCacheOptions)
+	if err := imageCache.Run(ctx); err != nil {
+		return err
+	}
+
+	p.imageCache = imageCache
+
+	return nil
 }
 
 // getProviderFromServicePrincipalData creates a generic provider client from ephemeral
@@ -865,13 +873,23 @@ func (p *Provider) imageRefresh(ctx context.Context) ([]*types.Image, error) {
 	return items, nil
 }
 
-// imageGetter is the part of ImageClient that GetImageUncached needs.
+// imageGetter is the part of ImageClient that GetImage needs.
 type imageGetter interface {
 	GetImage(ctx context.Context, id string) (*images.Image, error)
 }
 
-// GetImageUncached reads the image from Glance, bypassing the cache.
-func (p *Provider) GetImageUncached(ctx context.Context, organizationID identityids.OrganizationID, imageID regionids.ImageID) (*types.Image, error) {
+func (p *Provider) QueryImages() (types.ImageQuery, error) {
+	if p.imageCache == nil {
+		return nil, fmt.Errorf("%w: image caching is disabled", coreerrors.ErrResourceNotFound)
+	}
+
+	return &imageQuery{listFunc: p.imageCache.List}, nil
+}
+
+// GetImage reads the image from Glance rather than the image cache, because
+// each API replica has its own cache: an image created or deleted through
+// another replica is not in this one's until its next refresh.
+func (p *Provider) GetImage(ctx context.Context, organizationID identityids.OrganizationID, imageID regionids.ImageID) (*types.Image, error) {
 	imageService, err := p.openstack.image(ctx)
 	if err != nil {
 		return nil, err
@@ -879,22 +897,11 @@ func (p *Provider) GetImageUncached(ctx context.Context, organizationID identity
 
 	region, _ := p.openstack.regionSnapshot()
 
-	return getImageUncached(ctx, imageService, openstackDefaultArchitecture(region), organizationID, imageID)
+	return getImage(ctx, imageService, openstackDefaultArchitecture(region), organizationID, imageID)
 }
 
-// getImageUncached maps Glance's raw 404 to not found; the client's own
-// ErrResourceNotFound (an image it filters out as invalid) already is one.
-func getImageUncached(ctx context.Context, client imageGetter, defaultArchitecture types.Architecture, organizationID identityids.OrganizationID, imageID regionids.ImageID) (*types.Image, error) {
-	resource, err := client.GetImage(ctx, imageID.String())
-	if err != nil {
-		if gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
-			return nil, fmt.Errorf("%w: image %s", coreerrors.ErrResourceNotFound, imageID)
-		}
-
-		return nil, err
-	}
-
-	image, err := convertImage(resource, defaultArchitecture)
+func getImage(ctx context.Context, client imageGetter, defaultArchitecture types.Architecture, organizationID identityids.OrganizationID, imageID regionids.ImageID) (*types.Image, error) {
+	image, err := readImage(ctx, client, defaultArchitecture, imageID)
 	if err != nil {
 		return nil, err
 	}
@@ -906,39 +913,19 @@ func getImageUncached(ctx context.Context, client imageGetter, defaultArchitectu
 	return image, nil
 }
 
-func (p *Provider) QueryImages() (types.ImageQuery, error) {
-	if p.imageCache == nil {
-		return nil, fmt.Errorf("%w: image caching is disabled", coreerrors.ErrResourceNotFound)
-	}
-
-	return &imageQuery{listFunc: p.imageCache.List}, nil
-}
-
-// GetImage retrieves a specific image by its ID.
-func (p *Provider) GetImage(ctx context.Context, organizationID identityids.OrganizationID, imageID regionids.ImageID) (*types.Image, error) {
-	if p.imageCache == nil {
-		return nil, fmt.Errorf("%w: image caching is disabled", coreerrors.ErrResourceNotFound)
-	}
-
-	image, err := p.imageCache.Get(imageID.String())
+// readImage maps Glance's raw 404 to not found; the client's own
+// ErrResourceNotFound (an image it filters out as invalid) already is one.
+func readImage(ctx context.Context, client imageGetter, defaultArchitecture types.Architecture, imageID regionids.ImageID) (*types.Image, error) {
+	resource, err := client.GetImage(ctx, imageID.String())
 	if err != nil {
-		if errors.Is(err, cache.ErrNotFound) {
+		if gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
 			return nil, fmt.Errorf("%w: image %s", coreerrors.ErrResourceNotFound, imageID)
 		}
 
 		return nil, err
 	}
 
-	if !isPublicOrOrganizationOwnedImage(image.Item, []string{organizationID.String()}) {
-		return nil, fmt.Errorf(
-			"%w: image %s is not accessible to organization %s",
-			coreerrors.ErrResourceNotFound,
-			imageID,
-			organizationID,
-		)
-	}
-
-	return image.Item, nil
+	return convertImage(resource, defaultArchitecture)
 }
 
 func setIfNotNil[T ~string](metadata map[string]string, key string, value *T) {
@@ -1067,7 +1054,15 @@ func (p *Provider) DeleteImage(ctx context.Context, imageID regionids.ImageID) e
 
 	imageIDString := imageID.String()
 
-	image, err := p.imageCache.Get(imageIDString)
+	// Read from Glance, not the cache, for the same reason as GetImage.
+	adminImageService, err := p.openstack.image(ctx)
+	if err != nil {
+		return err
+	}
+
+	region, _ := p.openstack.regionSnapshot()
+
+	image, err := readImage(ctx, adminImageService, openstackDefaultArchitecture(region), imageID)
 	if err != nil {
 		return err
 	}
@@ -1075,10 +1070,8 @@ func (p *Provider) DeleteImage(ctx context.Context, imageID regionids.ImageID) e
 	// If we've set the identity ID, then that means it's a snapshot and
 	// currently lives in the service principal's project, so rescope to
 	// that.
-	if identityID := image.Item.IdentityID; identityID != "" {
+	if identityID := image.IdentityID; identityID != "" {
 		identity := &unikornv1.Identity{}
-
-		region, _ := p.openstack.regionSnapshot()
 
 		if err := p.client.Get(ctx, client.ObjectKey{Namespace: region.Namespace, Name: identityID}, identity); err != nil {
 			return err
@@ -1089,16 +1082,11 @@ func (p *Provider) DeleteImage(ctx context.Context, imageID regionids.ImageID) e
 			return err
 		}
 
-		return p.deleteImage(ctx, imageService, image.Item, imageIDString)
+		return p.deleteImage(ctx, imageService, image, imageIDString)
 	}
 
 	// Otherwise it exists in our project...
-	imageService, err := p.openstack.image(ctx)
-	if err != nil {
-		return err
-	}
-
-	return p.deleteImage(ctx, imageService, image.Item, imageIDString)
+	return p.deleteImage(ctx, adminImageService, image, imageIDString)
 }
 
 func (p *Provider) deleteImage(ctx context.Context, imageService *ImageClient, image *types.Image, imageID string) error {
@@ -1122,19 +1110,14 @@ func (p *Provider) deleteImage(ctx context.Context, imageService *ImageClient, i
 	// relist. The public provider model does not have a delete-tombstone image status,
 	// so we mark the cached entry failed until a later refresh removes it.
 	//
-	// Cache reads are intentionally zero-copy for performance, so image may alias the
-	// currently published cache object. Clone before mutating the status we upsert back
-	// into the cache.
-	//
 	// The current cache API no longer supports a custom retire-on-absence policy for
 	// Upsert overlays, so this tombstone remains visible only until the next
 	// authoritative refresh that starts after this write.
-	deleting := image.DeepCopy()
-	deleting.Status = types.ImageStatusFailed
+	image.Status = types.ImageStatusFailed
 
 	// Image cache warmup is part of API readiness, so Upsert is expected to be available
 	// for all normal request paths by the time delete can be called.
-	if err := p.imageCache.Upsert(deleting); err != nil {
+	if err := p.imageCache.Upsert(image); err != nil {
 		return err
 	}
 
