@@ -697,6 +697,35 @@ func TestReconcileNetworkSkipsVLANBookkeepingWhenCreateFailsWithoutProviderNetwo
 	require.Error(t, err)
 }
 
+// TestDeleteNetworkDeletesRouterWhenSubnetMissing covers a subnet deleted
+// out of band while the router stays. Neutron refuses to delete a subnet that
+// still has a router interface, so only the gateway port can remain: the
+// router is deleted without removing an interface, and the delete goes on.
+func TestDeleteNetworkDeletesRouterWhenSubnetMissing(t *testing.T) {
+	t.Parallel()
+
+	network := networkFixture()
+	openstackNetwork := openstackNetworkFixture(network)
+	router := openstackRouterFixture(network)
+	gateway := []ports.Port{{ID: string(uuid.NewUUID()), DeviceOwner: "network:router_gateway", DeviceID: router.ID}}
+
+	c := gomock.NewController(t)
+	t.Cleanup(c.Finish)
+
+	// RemoveRouterInterface is not expected: gomock fails the test if it is called.
+	networking := mock.NewMockNetworkingInterface(c)
+	networking.EXPECT().GetNetwork(t.Context(), network).Return(openstackNetwork, nil)
+	networking.EXPECT().GetSubnet(t.Context(), network).Return(nil, coreerrors.ErrResourceNotFound)
+	networking.EXPECT().GetRouter(t.Context(), network).Return(router, nil)
+	networking.EXPECT().ListRouterPorts(t.Context(), router.ID).Return(gateway, nil)
+	networking.EXPECT().DeleteRouter(t.Context(), router.ID).Return(nil)
+	networking.EXPECT().DeleteNetwork(t.Context(), openstackNetwork.ID).Return(nil)
+
+	p := openstack.NewTestProvider(getClient(t, nil), regionFixture())
+
+	require.NoError(t, openstack.DeleteNetworkWithClient(t.Context(), p, networking, network))
+}
+
 // networkMatcher is used to check mock function call parameters, as the object
 // may have been copied, and it may have been mutated.
 func networkMatcher(network *regionv1.Network) gomock.Matcher {
