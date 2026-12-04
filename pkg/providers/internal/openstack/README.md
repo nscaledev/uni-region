@@ -628,6 +628,28 @@ The full operator procedure lives in [./ADMIN.md](./ADMIN.md).
   the subnet's host routes. gophercloud drops nil option pointers, so leaving
   either unset makes Neutron keep the stale value.
 
+## Image Properties
+
+Region keeps its image model (OS, tags, packages, GPU, architecture,
+virtualization, organization and identity ownership) in Glance properties.
+Boot properties, which decide how Nova builds a guest, are written only where
+Region is the source of the image:
+
+- An uploaded image gets the model plus Region's boot properties:
+  `hw_firmware_type=uefi`, `hw_disk_bus=scsi`, `hw_scsi_model=virtio-scsi`, and
+  `hw_machine_type` of `q35` on x86_64 or `virt` on aarch64.
+- A server snapshot gets the model only. Nova copies the source image's
+  properties onto the snapshot and applies the create request's metadata on
+  top, so boot properties in that request would override the source's. A
+  snapshot holds the same guest as its source, so its boot properties must stay
+  the source's: forcing UEFI and q35 onto a guest whose source boots on Nova's
+  default machine type with an IDE cdrom, or onto an aarch64 image, leaves a
+  snapshot that no host can build.
+
+An image's architecture resolves the way Nova resolves it: `hw_architecture`,
+then the legacy `architecture` property, then the Region's
+`defaultArchitecture`.
+
 ## Server Observation
 
 `projectServerState` projects one fresh provider read onto a `Server`'s status: health,
