@@ -5,7 +5,7 @@ metadata:
   labels:
     {{- include "unikorn.labels" . | nindent 4 }}
 spec:
-  replicas: 1
+  replicas: {{ .Values.volumeController.replicas }}
   selector:
     matchLabels:
       app: {{ .Release.Name }}-volume-controller
@@ -14,6 +14,7 @@ spec:
       labels:
         app: {{ .Release.Name }}-volume-controller
     spec:
+      {{- include "unikorn.topologySpread" (printf "%s-volume-controller" .Release.Name) | nindent 6 }}
       containers:
       - name: {{ .Release.Name }}-volume-controller
         image: {{ include "unikorn.volumeControllerImage" . }}
