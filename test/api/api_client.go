@@ -220,6 +220,41 @@ func (c *APIClient) DoInternalRegionRequest(ctx context.Context, method, path st
 	return resp, respBody, nil
 }
 
+// DoRegionRequestWithAuthorization sends a GET to the Region API with the Authorization
+// header set verbatim, so tests can send headers the typed client cannot build.
+// It returns the decoded OpenAPI error for any non-2xx response, and nil otherwise.
+func (c *APIClient) DoRegionRequestWithAuthorization(ctx context.Context, path, authorization string) (*http.Response, *coreapi.Error, error) {
+	fullURL := strings.TrimSuffix(c.config.RegionBaseURL, "/") + path
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("creating request: %w", err)
+	}
+
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", authorization)
+	req.Header.Set("Traceparent", coreclient.CreateTraceParent())
+	req.Header.Set("Tracestate", "test-automation=true")
+
+	resp, err := (&http.Client{Timeout: c.config.RequestTimeout}).Do(req)
+	if err != nil {
+		return nil, nil, fmt.Errorf("executing request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 300 {
+		return resp, nil, nil
+	}
+
+	var apiErr coreapi.Error
+
+	if err := json.NewDecoder(resp.Body).Decode(&apiErr); err != nil {
+		return resp, nil, fmt.Errorf("decoding error response: %w", err)
+	}
+
+	return resp, &apiErr, nil
+}
+
 // NewAPIClient creates a new Region API client.
 func NewAPIClient(baseURL string) (*APIClient, error) {
 	config, err := LoadTestConfig()
