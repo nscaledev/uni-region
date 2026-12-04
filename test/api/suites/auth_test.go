@@ -26,8 +26,20 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	coreopenapi "github.com/unikorn-cloud/core/pkg/openapi"
 	"github.com/unikorn-cloud/region/test/api"
 )
+
+func expectAccessDenied(authorization, reason string) {
+	GinkgoHelper()
+
+	resp, apiErr, err := client.DoRegionRequestWithAuthorization(ctx, client.GetListRegionsPath(config.OrgID), authorization)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(resp.StatusCode).To(Equal(http.StatusUnauthorized))
+	Expect(apiErr).NotTo(BeNil())
+	Expect(apiErr.Error).To(Equal(coreopenapi.AccessDenied))
+	Expect(apiErr.ErrorDescription).To(ContainSubstring(reason))
+}
 
 var _ = Describe("Authentication Enforcement", Label("smoke"), func() {
 	Context("When requests are made without a valid auth token", func() {
@@ -56,6 +68,20 @@ var _ = Describe("Authentication Enforcement", Label("smoke"), func() {
 				Expect(err).NotTo(HaveOccurred())
 				Expect(resp.StatusCode).To(Equal(http.StatusUnauthorized))
 				GinkgoWriter.Printf("Unauthenticated list networks returned %d as expected\n", resp.StatusCode)
+			})
+		})
+	})
+
+	Context("When requests include malformed or non-bearer Authorization headers", func() {
+		Describe("Given a bare bearer scheme without token material", func() {
+			It("should reject the request with access_denied", func() {
+				expectAccessDenied("Bearer", "authorization header malformed")
+			})
+		})
+
+		Describe("Given a non-bearer Authorization scheme", func() {
+			It("should reject the request with access_denied", func() {
+				expectAccessDenied("Basic "+config.AuthToken, "authorization scheme not allowed")
 			})
 		})
 	})
