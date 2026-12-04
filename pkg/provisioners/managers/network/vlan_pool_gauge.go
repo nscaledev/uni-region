@@ -120,13 +120,15 @@ func (g *vlanPoolGauge) observe(ctx context.Context, observer metric.Observer) e
 }
 
 func (g *vlanPoolGauge) snapshot(ctx context.Context) ([]vlanPoolSample, error) {
+	// Both lists share data with the cache when deep copies are disabled.
+	// Treat their objects as read-only and do not retain them beyond this snapshot.
 	regions := &unikornv1.RegionList{}
-	if err := g.reader.List(ctx, regions, client.InNamespace(g.namespace)); err != nil {
+	if err := g.reader.List(ctx, regions, client.InNamespace(g.namespace), client.UnsafeDisableDeepCopy); err != nil {
 		return nil, err
 	}
 
 	allocations := &unikornv1.VLANAllocationList{}
-	if err := g.reader.List(ctx, allocations, client.InNamespace(g.namespace)); err != nil {
+	if err := g.reader.List(ctx, allocations, client.InNamespace(g.namespace), client.UnsafeDisableDeepCopy); err != nil {
 		return nil, err
 	}
 
