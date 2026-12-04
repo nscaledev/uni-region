@@ -18,6 +18,10 @@ limitations under the License.
 package network
 
 import (
+	"context"
+
+	"go.opentelemetry.io/otel"
+
 	coreclient "github.com/unikorn-cloud/core/pkg/client"
 	coremanager "github.com/unikorn-cloud/core/pkg/manager"
 	"github.com/unikorn-cloud/core/pkg/manager/options"
@@ -53,6 +57,28 @@ func (*Factory) Metadata() util.ServiceDescriptor {
 // Options returns any options to be added to the CLI flags and passed to the reconciler.
 func (*Factory) Options() coremanager.ControllerOptions {
 	return &network.Options{}
+}
+
+// Initialize registers Region VLAN pool metrics after telemetry is ready.
+func (f *Factory) Initialize(ctx context.Context, manager manager.Manager, options *options.Options) error {
+	if err := f.ProvidersInit.Initialize(ctx, manager, options); err != nil {
+		return err
+	}
+
+	// Register these informers before the cache starts. Do not start them
+	// during the first metrics collection.
+	if _, err := manager.GetCache().GetInformer(ctx, &unikornv1.Region{}); err != nil {
+		return err
+	}
+
+	if _, err := manager.GetCache().GetInformer(ctx, &unikornv1.VLANAllocation{}); err != nil {
+		return err
+	}
+
+	return network.RegisterVLANPoolGauges(
+		otel.GetMeterProvider().Meter(constants.Application),
+		manager.GetCache(), options.Namespace,
+	)
 }
 
 // Reconciler returns a new reconciler instance.

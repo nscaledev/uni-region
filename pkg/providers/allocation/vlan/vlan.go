@@ -58,6 +58,9 @@ const (
 	vlanIDMax = vlanNum - 2
 )
 
+// IDSet marks the VLAN IDs present in a pool.
+type IDSet [vlanNum]bool
+
 // vlanIDValid checks a VLAN ID is valid.  Any user input should have already
 // been sanitized well before this, it's just an additional guard rail in case
 // of fail.
@@ -65,12 +68,14 @@ func vlanIDValid(id int) bool {
 	return id >= vlanIDMin && id <= vlanIDMax
 }
 
-// allocatable returns an array of allocatable VLAN IDs based on the region
-// specification.
-func (a *Allocator) allocatable() [4096]bool {
-	var table [vlanNum]bool
+// Pool returns the VLAN IDs that the allocator can assign. If spec is nil,
+// Pool returns all valid IDs (1–4094). Capacity gauges must check for explicit
+// VLAN segments before they call Pool. They must not report the fallback as
+// a configured Region VLAN pool.
+func Pool(spec *unikornv1.VLANSpec) IDSet {
+	var table IDSet
 
-	if a.spec == nil {
+	if spec == nil {
 		for i := vlanIDMin; i <= vlanIDMax; i++ {
 			table[i] = true
 		}
@@ -78,7 +83,7 @@ func (a *Allocator) allocatable() [4096]bool {
 		return table
 	}
 
-	for _, segment := range a.spec.Segments {
+	for _, segment := range spec.Segments {
 		start := vlanIDMin
 		end := vlanIDMax
 
@@ -145,7 +150,7 @@ func (a *Allocator) Allocate(ctx context.Context, networkID string) (int, error)
 		return id, nil
 	}
 
-	allocatable := a.allocatable()
+	allocatable := Pool(a.spec)
 
 	// Do an exhaustive search through all allocatable VLAN IDs...
 	// TODO: this is a O(n^2) problem, admittedly bounded.

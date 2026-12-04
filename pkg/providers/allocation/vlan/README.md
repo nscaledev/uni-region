@@ -29,8 +29,10 @@ and the `Region` VLAN/provider-network configuration that this allocator uses.
 - The allocatable set comes from `region.VLANSpec()`. If no explicit VLAN
   segment configuration is present, the allocator falls back to the full valid
   VLAN range `1..4094`.
-- Invalid or partially invalid configured ranges are clamped defensively rather
-  than trusted blindly.
+- The allocator and capacity gauges use the same `Pool(spec)` calculation.
+  Overlapping ranges contribute each VLAN ID once.
+- A reversed range selects the full valid VLAN range. For an ordered range,
+  out-of-bounds endpoints fall back to 1 (start) or 4094 (end).
 - Allocation is first-fit over the allocatable set, not preference-aware or
   topology-aware.
 - Persistence and concurrency coordination rely on the backing Kubernetes
