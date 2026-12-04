@@ -30,10 +30,10 @@ and count each in-pool VLAN reservation once. A missing allocation record
 means zero *recorded* reservations; these gauges do not measure Neutron use.
 A Region remains in the metrics during deletion until its resource is gone.
 
-Each gauge has `namespace`, `region_id` (the Region resource name) and
-`region_name` (its display name). It has no VLAN ID or network ID label. If
-either cache read fails, none of these gauges emit a series for that collection
-instead of reporting zero.
+Each gauge has `region_id` (the Region resource name) and `region_name` (its
+display name). It does not set `namespace`; the scrape target supplies that
+label. It has no VLAN ID or network ID label. If either cache read fails, none
+of these gauges emit a series for that collection instead of reporting zero.
 
 ## TODO
 

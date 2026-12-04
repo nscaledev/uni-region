@@ -42,7 +42,6 @@ type vlanPoolCounts struct {
 }
 
 type vlanPoolSample struct {
-	namespace  string
 	regionID   string
 	regionName string
 	vlanPoolCounts
@@ -107,7 +106,6 @@ func (g *vlanPoolGauge) observe(ctx context.Context, observer metric.Observer) e
 
 	for _, sample := range samples {
 		labels := metric.WithAttributes(
-			attribute.String("namespace", sample.namespace),
 			attribute.String("region_id", sample.regionID),
 			attribute.String("region_name", sample.regionName),
 		)
@@ -153,7 +151,7 @@ func (g *vlanPoolGauge) snapshot(ctx context.Context) ([]vlanPoolSample, error) 
 		}
 
 		samples = append(samples, vlanPoolSample{
-			namespace: region.Namespace, regionID: region.Name,
+			regionID:       region.Name,
 			regionName:     region.Labels[coreconstants.NameLabel],
 			vlanPoolCounts: counts,
 		})

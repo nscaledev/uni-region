@@ -102,8 +102,10 @@ func collectPools(t *testing.T, reader *sdkmetric.ManualReader) map[string]int64
 			for _, point := range gauge.DataPoints {
 				id, _ := point.Attributes.Value(attribute.Key("region_id"))
 				name, _ := point.Attributes.Value(attribute.Key("region_name"))
-				ns, _ := point.Attributes.Value(attribute.Key("namespace"))
-				points[m.Name+"/"+ns.AsString()+"/"+id.AsString()+"/"+name.AsString()] = point.Value
+				_, hasNamespace := point.Attributes.Value(attribute.Key("namespace"))
+				require.False(t, hasNamespace, "namespace must be supplied by the scrape target")
+
+				points[m.Name+"/"+id.AsString()+"/"+name.AsString()] = point.Value
 			}
 		}
 	}
@@ -154,25 +156,25 @@ func TestVLANPoolGaugeCounts(t *testing.T) {
 	_, reader := setupPoolGauge(t, interceptor.Funcs{}, a, b, empty, fallback, noPhysicalNetwork,
 		blankPhysicalNetwork, kubernetes, reversed, elsewhere, deleting, poolAllocation("a", 550, 550, 554, 555, 0, 4095))
 	require.Equal(t, map[string]int64{
-		"unikorn_region_vlan_pool_size/unikorn-region/a/Display a":       5,
-		"unikorn_region_vlan_pool_reserved/unikorn-region/a/Display a":   2,
-		"unikorn_region_vlan_pool_unreserved/unikorn-region/a/Display a": 3,
-		"unikorn_region_vlan_pool_size/unikorn-region/b/Display b":       2,
-		"unikorn_region_vlan_pool_reserved/unikorn-region/b/Display b":   0,
-		"unikorn_region_vlan_pool_unreserved/unikorn-region/b/Display b": 2,
+		"unikorn_region_vlan_pool_size/a/Display a":       5,
+		"unikorn_region_vlan_pool_reserved/a/Display a":   2,
+		"unikorn_region_vlan_pool_unreserved/a/Display a": 3,
+		"unikorn_region_vlan_pool_size/b/Display b":       2,
+		"unikorn_region_vlan_pool_reserved/b/Display b":   0,
+		"unikorn_region_vlan_pool_unreserved/b/Display b": 2,
 		// The allocator checks if the physical network field exists. It does
 		// not check if the field has text.
-		"unikorn_region_vlan_pool_size/unikorn-region/blank-physical-network/Display blank-physical-network":       2,
-		"unikorn_region_vlan_pool_reserved/unikorn-region/blank-physical-network/Display blank-physical-network":   0,
-		"unikorn_region_vlan_pool_unreserved/unikorn-region/blank-physical-network/Display blank-physical-network": 2,
+		"unikorn_region_vlan_pool_size/blank-physical-network/Display blank-physical-network":       2,
+		"unikorn_region_vlan_pool_reserved/blank-physical-network/Display blank-physical-network":   0,
+		"unikorn_region_vlan_pool_unreserved/blank-physical-network/Display blank-physical-network": 2,
 		// The CRD accepts 3000–2000. The allocator uses IDs 1–4094 for it.
 		// The gauge must report the same Region VLAN pool.
-		"unikorn_region_vlan_pool_size/unikorn-region/reversed/Display reversed":       4094,
-		"unikorn_region_vlan_pool_reserved/unikorn-region/reversed/Display reversed":   0,
-		"unikorn_region_vlan_pool_unreserved/unikorn-region/reversed/Display reversed": 4094,
-		"unikorn_region_vlan_pool_size/unikorn-region/deleting/Display deleting":       2,
-		"unikorn_region_vlan_pool_reserved/unikorn-region/deleting/Display deleting":   0,
-		"unikorn_region_vlan_pool_unreserved/unikorn-region/deleting/Display deleting": 2,
+		"unikorn_region_vlan_pool_size/reversed/Display reversed":       4094,
+		"unikorn_region_vlan_pool_reserved/reversed/Display reversed":   0,
+		"unikorn_region_vlan_pool_unreserved/reversed/Display reversed": 4094,
+		"unikorn_region_vlan_pool_size/deleting/Display deleting":       2,
+		"unikorn_region_vlan_pool_reserved/deleting/Display deleting":   0,
+		"unikorn_region_vlan_pool_unreserved/deleting/Display deleting": 2,
 	}, collectPools(t, reader))
 }
 
@@ -183,16 +185,16 @@ func TestVLANPoolGaugeRefreshesLiveRegionAndReservation(t *testing.T) {
 	c, reader := setupPoolGauge(t, interceptor.Funcs{}, region)
 
 	points := collectPools(t, reader)
-	require.EqualValues(t, 2, points["unikorn_region_vlan_pool_unreserved/unikorn-region/a/Display a"])
+	require.EqualValues(t, 2, points["unikorn_region_vlan_pool_unreserved/a/Display a"])
 
 	region.Spec.Openstack.Network.ProviderNetworks.VLAN.Segments = []regionv1.VLANSegment{segment(551, 553)}
 	require.NoError(t, c.Update(t.Context(), region))
 	require.NoError(t, c.Create(t.Context(), poolAllocation("a", 551, 552, 553)))
 
 	points = collectPools(t, reader)
-	require.EqualValues(t, 3, points["unikorn_region_vlan_pool_size/unikorn-region/a/Display a"])
-	require.EqualValues(t, 3, points["unikorn_region_vlan_pool_reserved/unikorn-region/a/Display a"])
-	require.EqualValues(t, 0, points["unikorn_region_vlan_pool_unreserved/unikorn-region/a/Display a"])
+	require.EqualValues(t, 3, points["unikorn_region_vlan_pool_size/a/Display a"])
+	require.EqualValues(t, 3, points["unikorn_region_vlan_pool_reserved/a/Display a"])
+	require.EqualValues(t, 0, points["unikorn_region_vlan_pool_unreserved/a/Display a"])
 }
 
 func TestVLANPoolGaugeSuppressesFailedSnapshots(t *testing.T) {
