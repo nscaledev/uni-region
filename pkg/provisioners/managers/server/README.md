@@ -381,7 +381,9 @@ Differences from the old monitor:
 - A region whose cloud is down therefore keeps its last counts, where it used to
   drop out. There is no per-region outage signal yet; core's
   `reconcile_outcomes_total` has no region label.
-- It runs in every replica. The controller runs one.
+- It runs in every replica, standbys included, so with more than one
+  controller replica each pod reports the same series. Aggregate across pods
+  with `max`, not `sum`.
 
 The gauge is a stopgap. The lifecycle state is on the CR, so in the long run the
 resource exporter that already reads `Available` (`uni_resource_*`) should count

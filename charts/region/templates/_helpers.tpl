@@ -40,3 +40,37 @@ v{{ .Chart.Version }}
 {{- define "unikorn.serverControllerImage" -}}
 {{- .Values.serverController.image | default (printf "%s/unikorn-server-controller:%s" (include "unikorn.defaultRepositoryPath" .) (.Values.tag | default (include "unikorn.defaultTag" .))) }}
 {{- end }}
+
+{{/*
+Spread a Deployment's replicas across nodes when capacity permits.
+Takes the pod's app label.
+*/}}
+{{- define "unikorn.topologySpread" -}}
+topologySpreadConstraints:
+- maxSkew: 1
+  topologyKey: kubernetes.io/hostname
+  whenUnsatisfiable: ScheduleAnyway
+  labelSelector:
+    matchLabels:
+      app: {{ . }}
+{{- end }}
+
+{{/*
+Let voluntary disruptions, such as node drains, take one pod at a time.
+Takes a list of the root context and the pod's app label.
+*/}}
+{{- define "unikorn.podDisruptionBudget" -}}
+{{- $root := index . 0 }}
+{{- $app := index . 1 }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $app }}
+  labels:
+    {{- include "unikorn.labels" $root | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: {{ $app }}
+{{- end }}

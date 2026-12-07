@@ -1,0 +1,1 @@
+{{ include "unikorn.podDisruptionBudget" (list . (printf "%s-network-controller" .Release.Name)) }}

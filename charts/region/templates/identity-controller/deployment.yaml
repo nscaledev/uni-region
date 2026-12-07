@@ -5,7 +5,7 @@ metadata:
   labels:
     {{- include "unikorn.labels" . | nindent 4 }}
 spec:
-  replicas: 1
+  replicas: {{ .Values.identityController.replicas }}
   selector:
     matchLabels:
       app: {{ .Release.Name }}-identity-controller
@@ -14,6 +14,7 @@ spec:
       labels:
         app: {{ .Release.Name }}-identity-controller
     spec:
+      {{- include "unikorn.topologySpread" (printf "%s-identity-controller" .Release.Name) | nindent 6 }}
       containers:
       - name: {{ .Release.Name }}-identity-controller
         image: {{ include "unikorn.identityControllerImage" . }}
