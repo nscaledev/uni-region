@@ -132,12 +132,6 @@ func (s *Server) GetServer(ctx context.Context, client client.Client) (*http.Ser
 		}
 	}()
 
-	go func() {
-		if err := s.CoreOptions.ServeMetrics(ctx, ":8080"); err != nil {
-			fmt.Println(err)
-		}
-	}()
-
 	schema, err := helpers.NewSchema(openapi.GetSwagger)
 	if err != nil {
 		return nil, err

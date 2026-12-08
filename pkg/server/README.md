@@ -149,6 +149,13 @@ provider layer before the handler is built.
 - `pprof` is started on a separate listener at `:6060`
 - metrics are served for scraping at `/metrics` on `:8080`, labelled
   `service="unikorn-region"`; nothing is pushed over OTLP
+- the server runs under core's `RunWithMetrics`: if metrics cannot be served
+  the process exits; the chart's 5s preStop sleep keeps it serving while the
+  pod leaves the Service's endpoints; on SIGTERM it drains requests for up to
+  10s, then keeps serving metrics for up to 35s until a final scrape, so the
+  chart's termination grace period must exceed 50s
+- background work hanging off the root context, such as the image-cache
+  refresh, stops only after the drain
 - provider startup currently requests image-cache warmup
 - the server relies on a remote trust boundary with identity rather than being
   a self-contained identity authority
