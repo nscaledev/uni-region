@@ -1,0 +1,18 @@
+{
+  "component": "region",
+  "version": "1.31.0-rc3",
+  "correlation_id": "48268976815-1",
+  "source_run": "https://github.com/nscaledev/k8s-cluster-nks/actions/runs/48268976815",
+  "run_url": "https://github.com/nscaledev/uni-region/actions/runs/48269045865",
+  "suite_result": "success",
+  "summary": {
+    "component": "uni-region",
+    "environment": "uat",
+    "expected_version": "1.31.0-rc3",
+    "tested_version": "v1.31.0-rc3",
+    "ref": "v1.31.0-rc3",
+    "gate_result": "passed",
+    "run_url": "https://github.com/nscaledev/uni-region/actions/runs/48269045865",
+    "timestamp": "2026-12-09T09:19:47Z"
+  }
+}
