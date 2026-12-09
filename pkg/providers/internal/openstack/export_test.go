@@ -116,6 +116,9 @@ var ImageTags = imageTags
 var CreateImageMetadata = createImageMetadata
 
 //nolint:gochecknoglobals
+var SnapshotImageMetadata = snapshotImageMetadata
+
+//nolint:gochecknoglobals
 var ServerForCreate = serverForCreate
 
 // ReconcileServerImage runs the image rows with an image check that always passes.

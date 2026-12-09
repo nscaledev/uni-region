@@ -38,6 +38,7 @@ func TestOpenstackArchitectureFallbacks(t *testing.T) {
 		defaultArchitecture *unikornv1.Architecture
 		flavorArchitecture  *unikornv1.Architecture
 		imageArchitecture   any
+		imageHwArchitecture any
 		expectedFlavor      types.Architecture
 		expectedImage       types.Architecture
 	}{
@@ -66,6 +67,19 @@ func TestOpenstackArchitectureFallbacks(t *testing.T) {
 			expectedFlavor:      types.Aarch64,
 			expectedImage:       types.X86_64,
 		},
+		{
+			name:                "hw_architecture overrides the regional default",
+			imageHwArchitecture: "aarch64",
+			expectedFlavor:      types.X86_64,
+			expectedImage:       types.Aarch64,
+		},
+		{
+			name:                "hw_architecture overrides the legacy architecture key",
+			imageArchitecture:   "x86_64",
+			imageHwArchitecture: "aarch64",
+			expectedFlavor:      types.X86_64,
+			expectedImage:       types.Aarch64,
+		},
 	}
 
 	for _, tc := range cases {
@@ -87,6 +101,10 @@ func TestOpenstackArchitectureFallbacks(t *testing.T) {
 			properties := map[string]any{}
 			if tc.imageArchitecture != nil {
 				properties["architecture"] = tc.imageArchitecture
+			}
+
+			if tc.imageHwArchitecture != nil {
+				properties["hw_architecture"] = tc.imageHwArchitecture
 			}
 
 			convertedImage, err := openstack.ConvertImageForRegion(&images.Image{Properties: properties}, region)
