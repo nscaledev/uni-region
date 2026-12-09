@@ -58,6 +58,21 @@ entries:
     version: v0.1.0
   unikorn-region:
   - apiVersion: v2
+    appVersion: 1.31.0
+    created: "2026-12-09T12:21:20.889431408Z"
+    dependencies:
+    - name: unikorn-common
+      repository: https://nscaledev.github.io/uni-helm-common
+      version: 0.1.20
+    description: A Helm chart for deploying Unikorn's Region Controller
+    digest: 565f25f5ae9b54b03da4bb7aca8d58dcd54070da2136d17af3491d85aa1314b4
+    icon: https://raw.githubusercontent.com/unikorn-cloud/assets/main/images/logos/dark-on-light/icon.png
+    name: unikorn-region
+    type: application
+    urls:
+    - https://github.com/nscaledev/uni-region/releases/download/v1.31.0/unikorn-region-1.31.0.tgz
+    version: 1.31.0
+  - apiVersion: v2
     appVersion: 1.31.0-rc3
     created: "2026-12-09T08:58:19.198661779Z"
     dependencies:
@@ -3325,4 +3340,4 @@ entries:
     urls:
     - https://github.com/unikorn-cloud/region/releases/download/v0.1.5/unikorn-region-v0.1.5.tgz
     version: v0.1.5
-generated: "2026-12-09T08:58:19.199360406Z"
+generated: "2026-12-09T12:21:20.890034514Z"
