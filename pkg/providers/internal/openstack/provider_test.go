@@ -77,6 +77,7 @@ var (
 	errNeutronServerError = errors.New("500 Internal Server Error")
 	errNovaListFailed     = errors.New("503 Service Unavailable")
 	errOctaviaUnavailable = errors.New("503 Service Unavailable")
+	errOctaviaQuota       = errors.New("403 Forbidden: quota exceeded")
 )
 
 func mustConvertImage(t *testing.T, in *images.Image) *types.Image {
@@ -4340,7 +4341,7 @@ func TestCreateLoadBalancer(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, nil, regionFixture(), lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, expectNoFloatingIP(t, c, lb, osLB.VipPortID), regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, coreerrors.ErrConsistency)
 	})
 
@@ -5191,6 +5192,28 @@ func TestCreateLoadBalancerResize(t *testing.T) {
 		f.requireServingOriginal(t)
 	})
 
+	// Octavia can refuse the replacement outright, such as for quota, which
+	// must not keep the original on the internet.
+	t.Run("ItDeletesTheFloatingIPWhenTheReplacementIsRefused", func(t *testing.T) {
+		t.Parallel()
+
+		f := newResizeFixture()
+		floatingip := loadBalancerFloatingIPFixture(f.lb, f.original.VipPortID)
+
+		networkClient := mock.NewMockNetworkingInterface(c)
+		networkClient.EXPECT().ListFloatingIPsByDescription(t.Context(), openstack.LoadBalancerName(f.lb)).Return([]floatingips.FloatingIP{*floatingip}, nil)
+		remove := networkClient.EXPECT().DeleteFloatingIP(t.Context(), floatingip.ID).Return(nil)
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(f.lb)).Return([]loadbalancers.LoadBalancer{*f.original}, nil)
+		lbClient.EXPECT().CreateLoadBalancer(t.Context(), gomock.Any()).Return(nil, errOctaviaQuota).After(remove)
+
+		err := f.create(t, lbClient, networkClient)
+		require.ErrorIs(t, err, errOctaviaQuota)
+		require.Nil(t, f.lb.Status.PublicIP)
+		f.requireServingOriginal(t)
+	})
+
 	t.Run("ItDeletesAFailedReplacementWhenResizedBack", func(t *testing.T) {
 		t.Parallel()
 
@@ -5215,7 +5238,7 @@ func TestCreateLoadBalancerResize(t *testing.T) {
 	t.Run("ItRefusesTwoLoadBalancersOfTheSameSize", func(t *testing.T) {
 		t.Parallel()
 
-		f := newResizeFixture()
+		f := newResizeFixture(withPublicIP())
 		duplicate := openstackLoadBalancerFixture(f.lb, withSizeTag(regionv1.LoadBalancerSizeMedium))
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
@@ -5230,7 +5253,7 @@ func TestCreateLoadBalancerResize(t *testing.T) {
 	t.Run("ItCannotReplaceALoadBalancerWithARequestedVIP", func(t *testing.T) {
 		t.Parallel()
 
-		f := newResizeFixture(withRequestedVIP("10.0.0.42"))
+		f := newResizeFixture(withPublicIP(), withRequestedVIP("10.0.0.42"))
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
 		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(f.lb)).Return([]loadbalancers.LoadBalancer{*f.original}, nil)

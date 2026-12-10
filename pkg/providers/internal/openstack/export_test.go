@@ -398,7 +398,12 @@ func LoadBalancerNetwork(ctx context.Context, p *Provider, loadBalancer *unikorn
 }
 
 func ReconcileLoadBalancer(ctx context.Context, p *Provider, lbClient LoadBalancingInterface, region *unikornv1.Region, loadBalancer *unikornv1.LoadBalancer, subnetID string) (*loadbalancers.LoadBalancer, []loadbalancers.LoadBalancer, error) {
-	return p.reconcileLoadBalancer(ctx, lbClient, region, loadBalancer, subnetID)
+	live, err := lbClient.GetLoadBalancers(ctx, loadBalancer)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return p.reconcileLoadBalancer(ctx, lbClient, region, loadBalancer, subnetID, live)
 }
 
 func ReconcileListener(ctx context.Context, p *Provider, lbClient LoadBalancingInterface, loadBalancer *unikornv1.LoadBalancer, listener *unikornv1.LoadBalancerListener, loadBalancerID, defaultPoolID string) (*listeners.Listener, error) {

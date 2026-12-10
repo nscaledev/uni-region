@@ -1210,9 +1210,9 @@ current load balancer is a consistency error. Each pass:
 2. Converges the floating IP onto the current load balancer, as without a
    resize, unless a replaced load balancer exists and `publicIP` is on: then
    the floating IP stays where it is until the cut-over. Turning `publicIP` off
-   deletes it at once, resize or not, before the current load balancer's
-   status is checked, so a replacement still building or failed cannot hold
-   it up.
+   deletes it at once, resize or not, before the current load balancer is
+   created or its status is checked, so a replacement Octavia refuses, still
+   building or failed cannot hold it up.
 3. Converges the current load balancer's topology. A replacement Octavia
    reports `ERROR` is a user-action-required error: the replaced load balancer
    and the floating IP are untouched and keep serving, and the failed

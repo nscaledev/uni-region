@@ -4495,16 +4495,12 @@ func createOctaviaLoadBalancer(ctx context.Context, lbClient LoadBalancingInterf
 }
 
 // reconcileLoadBalancer ensures the Octavia load balancer at the spec's size
-// (and on first create its full nested tree) exists, returning it and any
-// load balancers it replaces. While a replacement is built the VIP in status
-// stays the one still serving. It never returns ErrYield — the orchestrator
-// decides whether to yield based on ProvisioningStatus.
-func (p *Provider) reconcileLoadBalancer(ctx context.Context, lbClient LoadBalancingInterface, region *unikornv1.Region, loadBalancer *unikornv1.LoadBalancer, subnetID string) (*loadbalancers.LoadBalancer, []loadbalancers.LoadBalancer, error) {
-	live, err := lbClient.GetLoadBalancers(ctx, loadBalancer)
-	if err != nil {
-		return nil, nil, err
-	}
-
+// (and on first create its full nested tree) exists among the live ones,
+// returning it and any load balancers it replaces. While a replacement is
+// built the VIP in status stays the one still serving. It never returns
+// ErrYield — the orchestrator decides whether to yield based on
+// ProvisioningStatus.
+func (p *Provider) reconcileLoadBalancer(ctx context.Context, lbClient LoadBalancingInterface, region *unikornv1.Region, loadBalancer *unikornv1.LoadBalancer, subnetID string, live []loadbalancers.LoadBalancer) (*loadbalancers.LoadBalancer, []loadbalancers.LoadBalancer, error) {
 	osLB, replaced, err := partitionLoadBalancers(loadBalancer, live)
 	if err != nil {
 		return nil, nil, err
@@ -4991,21 +4987,27 @@ func (p *Provider) CreateLoadBalancer(ctx context.Context, identity *unikornv1.I
 //
 //nolint:cyclop
 func (p *Provider) createLoadBalancer(ctx context.Context, lbClient LoadBalancingInterface, fipClient FloatingIPInterface, region *unikornv1.Region, loadBalancer *unikornv1.LoadBalancer, subnetID string) error {
-	osLB, replaced, err := p.reconcileLoadBalancer(ctx, lbClient, region, loadBalancer, subnetID)
+	live, err := lbClient.GetLoadBalancers(ctx, loadBalancer)
 	if err != nil {
 		return err
 	}
 
-	// A load balancer just created has no VIP port yet, and an empty port
-	// would match every floating IP in the project.
-	legacyPortIDs := loadBalancerVIPPortIDs(append([]loadbalancers.LoadBalancer{*osLB}, replaced...))
+	// A load balancer still being created may have no VIP port yet, and an
+	// empty port would match every floating IP in the project.
+	legacyPortIDs := loadBalancerVIPPortIDs(live)
 
-	// Taking the public IP away needs no load balancer to be ready, so a
-	// replacement Octavia is building or failed to build cannot hold it up.
+	// Taking the public IP away needs no VIP port and no load balancer, so a
+	// replacement Octavia refuses, is building or failed to build cannot hold
+	// it up.
 	if !loadBalancer.Spec.PublicIP {
-		if err := p.reconcileLoadBalancerFloatingIP(ctx, fipClient, loadBalancer, osLB.VipPortID, legacyPortIDs); err != nil {
+		if err := p.reconcileLoadBalancerFloatingIP(ctx, fipClient, loadBalancer, "", legacyPortIDs); err != nil {
 			return err
 		}
+	}
+
+	osLB, replaced, err := p.reconcileLoadBalancer(ctx, lbClient, region, loadBalancer, subnetID, live)
+	if err != nil {
+		return err
 	}
 
 	if err := classifyLoadBalancer(osLB, replaced); err != nil {
