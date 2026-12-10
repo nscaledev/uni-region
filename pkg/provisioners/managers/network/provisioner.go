@@ -31,6 +31,8 @@ import (
 	"github.com/unikorn-cloud/region/pkg/constants"
 	"github.com/unikorn-cloud/region/pkg/providers"
 	"github.com/unikorn-cloud/region/pkg/provisioners/internal/base"
+
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 // Options allows access to CLI options in the provisioner.
@@ -111,7 +113,9 @@ func (p *Provisioner) Provision(ctx context.Context) error {
 // Deprovision implements the Provision interface.
 func (p *Provisioner) Deprovision(ctx context.Context) error {
 	provider, identity, err := p.ProviderAndIdentity(ctx, p.network)
-	if err != nil {
+	// A missing identity took its cloud project with it, so there is nothing left
+	// to delete in the provider, but the allocation below must still be released.
+	if err != nil && !kerrors.IsNotFound(err) {
 		return err
 	}
 
@@ -119,8 +123,10 @@ func (p *Provisioner) Deprovision(ctx context.Context) error {
 	// provider resources by name and frees the VLAN by network name, and no-ops
 	// when the identity was never realized. Never gate it on readiness or
 	// best-effort recorded status, or a lost status write leaks resources.
-	if err := provider.DeleteNetwork(ctx, identity, p.network); err != nil {
-		return err
+	if err == nil {
+		if err := provider.DeleteNetwork(ctx, identity, p.network); err != nil {
+			return err
+		}
 	}
 
 	// Temporary hack, V1 networks don't have a discrete network allocation,

@@ -162,3 +162,19 @@ func TestDeprovision_ProviderError(t *testing.T) {
 	err := prov.Deprovision(coreclient.NewContext(t.Context(), cli))
 	require.ErrorIs(t, err, errProviderDeleteSentinel)
 }
+
+func TestDeprovision_IdentityGone(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+
+	sg := testSecurityGroupResource()
+
+	// No provider calls are expected: the identity and its cloud project are gone.
+	providers := mockproviders.NewMockProviders(ctrl)
+
+	cli := testClient(t, sg)
+
+	prov := securitygroup.NewForTest(sg, providers)
+	require.NoError(t, prov.Deprovision(coreclient.NewContext(t.Context(), cli)))
+}

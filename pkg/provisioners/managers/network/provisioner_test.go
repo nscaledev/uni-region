@@ -231,3 +231,62 @@ func TestDeprovision_UnreadyIdentityDeletesAllocation(t *testing.T) {
 	provisioner := networkprovisioner.NewForTest(network, providers, mockIdentity)
 	require.NoError(t, provisioner.Deprovision(coreclient.NewContext(t.Context(), cli)))
 }
+
+func TestDeprovision_IdentityGone(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+
+	network := &regionv1.Network{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "network-1",
+			Namespace: testNamespace,
+			Labels: map[string]string{
+				constants.RegionLabel:   testRegionID,
+				constants.IdentityLabel: "missing-identity",
+			},
+		},
+	}
+
+	// No provider calls are expected: the identity and its cloud project are gone.
+	providers := mockproviders.NewMockProviders(ctrl)
+
+	cli := testClient(t, network)
+
+	provisioner := networkprovisioner.NewForTest(network, providers, identitymock.NewMockClientWithResponsesInterface(ctrl))
+	require.NoError(t, provisioner.Deprovision(coreclient.NewContext(t.Context(), cli)))
+}
+
+func TestDeprovision_IdentityGoneStillDeletesAllocation(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+
+	network := &regionv1.Network{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "network-1",
+			Namespace: testNamespace,
+			Labels: map[string]string{
+				constants.RegionLabel:                    testRegionID,
+				constants.IdentityLabel:                  "missing-identity",
+				constants.ResourceAPIVersionLabel:        constants.MarshalAPIVersion(2),
+				coreconstants.OrganizationPrincipalLabel: testOrganization,
+				coreconstants.ProjectPrincipalLabel:      testProject,
+			},
+			Annotations: map[string]string{
+				coreconstants.AllocationAnnotation: testAllocationID,
+			},
+		},
+	}
+
+	// No provider calls are expected, but the quota allocation must still be released.
+	providers := mockproviders.NewMockProviders(ctrl)
+
+	mockIdentity := identitymock.NewMockClientWithResponsesInterface(ctrl)
+	expectAllocationDelete(mockIdentity)
+
+	cli := testClient(t, network)
+
+	provisioner := networkprovisioner.NewForTest(network, providers, mockIdentity)
+	require.NoError(t, provisioner.Deprovision(coreclient.NewContext(t.Context(), cli)))
+}

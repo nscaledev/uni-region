@@ -46,6 +46,12 @@ identity outlives its consumers, so at delete time it is either
 realized-and-complete or never realized — in both cases an unconditional,
 idempotent delete is correct.
 
+The exception is an identity that was removed out from under its consumers (for
+example, a backup restore that dropped the owner reference). A consumer that
+finds its identity gone on delete treats the provider as already cleaned up,
+since the identity's cloud project was removed with it, and lets the finalizer
+clear rather than failing forever.
+
 This matters for partially created resources: an allocation or reference may
 already exist even when the provider resource was never created. The provider
 delete simply finds nothing to do; the allocation/reference cleanup still runs.

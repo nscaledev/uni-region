@@ -6,9 +6,11 @@ identity/service-principal context is ready.
 Distinctive behaviour:
 
 - blocks on parent identity readiness before provider create
-- always delegates provider delete unconditionally on deprovision; the provider
+- delegates provider delete on deprovision regardless of readiness; the provider
   no-ops idempotently when the identity was never realized, so cleanup is never
   gated on readiness or best-effort recorded status
+- skips the provider delete when the identity resource no longer exists, as its
+  cloud project went with it; allocation cleanup still runs
 - deletes identity-side quota allocation on deprovision for `v2` networks only
 - carries explicit `v1` compatibility debt in that allocation cleanup path
 

@@ -26,6 +26,8 @@ import (
 	unikornv1 "github.com/unikorn-cloud/region/pkg/apis/unikorn/v1alpha1"
 	"github.com/unikorn-cloud/region/pkg/providers"
 	"github.com/unikorn-cloud/region/pkg/provisioners/internal/base"
+
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 // Provisioner encapsulates control plane provisioning.
@@ -78,6 +80,12 @@ func (p *Provisioner) Provision(ctx context.Context) error {
 // Deprovision implements the Provision interface.
 func (p *Provisioner) Deprovision(ctx context.Context) error {
 	provider, identity, err := p.ProviderAndIdentity(ctx, p.securitygroup)
+	if kerrors.IsNotFound(err) {
+		// The identity is gone and took its cloud project with it, so there is nothing
+		// left to delete and the finalizer must be allowed to clear.
+		return nil
+	}
+
 	if err != nil {
 		return err
 	}
