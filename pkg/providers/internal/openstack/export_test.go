@@ -98,7 +98,7 @@ var LoadBalancerPoolName = loadBalancerPoolName
 var LoadBalancerMonitorName = loadBalancerMonitorName
 
 //nolint:gochecknoglobals
-var FindExactLoadBalancer = findExactLoadBalancer
+var ExactLoadBalancers = exactLoadBalancers
 
 //nolint:gochecknoglobals
 var FindExactListener = findExactListener
@@ -337,8 +337,8 @@ func ReconcileFloatingIP(ctx context.Context, p *Provider, client FloatingIPInte
 	return p.reconcileFloatingIP(ctx, client, server, port)
 }
 
-func ReconcileLoadBalancerFloatingIP(ctx context.Context, p *Provider, client FloatingIPInterface, loadBalancer *unikornv1.LoadBalancer, vipPortID string) error {
-	return p.reconcileLoadBalancerFloatingIP(ctx, client, loadBalancer, vipPortID)
+func ReconcileLoadBalancerFloatingIP(ctx context.Context, p *Provider, client FloatingIPInterface, loadBalancer *unikornv1.LoadBalancer, vipPortID string, legacyPortIDs []string) error {
+	return p.reconcileLoadBalancerFloatingIP(ctx, client, loadBalancer, vipPortID, legacyPortIDs)
 }
 
 func ReconcileServer(ctx context.Context, p *Provider, client ServerInterface, server *unikornv1.Server, port *ports.Port, keyName string) error {
@@ -397,8 +397,13 @@ func LoadBalancerNetwork(ctx context.Context, p *Provider, loadBalancer *unikorn
 	return p.loadBalancerNetwork(ctx, loadBalancer)
 }
 
-func ReconcileLoadBalancer(ctx context.Context, p *Provider, lbClient LoadBalancingInterface, loadBalancer *unikornv1.LoadBalancer, subnetID string) (*loadbalancers.LoadBalancer, error) {
-	return p.reconcileLoadBalancer(ctx, lbClient, loadBalancer, subnetID)
+func ReconcileLoadBalancer(ctx context.Context, p *Provider, lbClient LoadBalancingInterface, region *unikornv1.Region, loadBalancer *unikornv1.LoadBalancer, subnetID string) (*loadbalancers.LoadBalancer, []loadbalancers.LoadBalancer, error) {
+	live, err := lbClient.GetLoadBalancers(ctx, loadBalancer)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return p.reconcileLoadBalancer(ctx, lbClient, region, loadBalancer, subnetID, live)
 }
 
 func ReconcileListener(ctx context.Context, p *Provider, lbClient LoadBalancingInterface, loadBalancer *unikornv1.LoadBalancer, listener *unikornv1.LoadBalancerListener, loadBalancerID, defaultPoolID string) (*listeners.Listener, error) {
@@ -429,8 +434,8 @@ func PruneOrphanedPoolsAndMonitorsOnce(ctx context.Context, p *Provider, lbClien
 	return p.pruneOrphanedPoolsAndMonitorsOnce(ctx, lbClient, loadBalancer, loadBalancerID)
 }
 
-func CreateLoadBalancerWithClient(ctx context.Context, p *Provider, lbClient LoadBalancingInterface, fipClient FloatingIPInterface, loadBalancer *unikornv1.LoadBalancer, subnetID string) error {
-	return p.createLoadBalancer(ctx, lbClient, fipClient, loadBalancer, subnetID)
+func CreateLoadBalancerWithClient(ctx context.Context, p *Provider, lbClient LoadBalancingInterface, fipClient FloatingIPInterface, region *unikornv1.Region, loadBalancer *unikornv1.LoadBalancer, subnetID string) error {
+	return p.createLoadBalancer(ctx, lbClient, fipClient, region, loadBalancer, subnetID)
 }
 
 func DeleteLoadBalancerWithClient(ctx context.Context, p *Provider, lbClient LoadBalancingInterface, fipClient FloatingIPInterface, loadBalancer *unikornv1.LoadBalancer) error {
@@ -454,6 +459,9 @@ var IdleTimeoutMillis = idleTimeoutMillis
 
 //nolint:gochecknoglobals
 var BuildLoadBalancerCreateOpts = buildLoadBalancerCreateOpts
+
+//nolint:gochecknoglobals
+var LoadBalancerSizeTag = loadBalancerSizeTag
 
 //nolint:gochecknoglobals
 var BuildListenerCreateOpts = buildListenerCreateOpts

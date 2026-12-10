@@ -83,7 +83,9 @@ type SecurityGroupInterface interface {
 
 type FloatingIPInterface interface {
 	GetFloatingIP(ctx context.Context, portID string) (*floatingips.FloatingIP, error)
-	CreateFloatingIP(ctx context.Context, portID string) (*floatingips.FloatingIP, error)
+	ListFloatingIPsByDescription(ctx context.Context, description string) ([]floatingips.FloatingIP, error)
+	CreateFloatingIP(ctx context.Context, portID, description string) (*floatingips.FloatingIP, error)
+	UpdateFloatingIP(ctx context.Context, id, portID, description string) (*floatingips.FloatingIP, error)
 	DeleteFloatingIP(ctx context.Context, id string) error
 }
 
@@ -108,7 +110,7 @@ type NetworkingInterface interface {
 
 type LoadBalancerInterface interface {
 	ListLoadBalancers(ctx context.Context, name string) ([]loadbalancers.LoadBalancer, error)
-	GetLoadBalancer(ctx context.Context, loadBalancer *unikornv1.LoadBalancer) (*loadbalancers.LoadBalancer, error)
+	GetLoadBalancers(ctx context.Context, loadBalancer *unikornv1.LoadBalancer) ([]loadbalancers.LoadBalancer, error)
 	CreateLoadBalancer(ctx context.Context, opts loadbalancers.CreateOptsBuilder) (*loadbalancers.LoadBalancer, error)
 	UpdateLoadBalancer(ctx context.Context, id string, opts loadbalancers.UpdateOptsBuilder) (*loadbalancers.LoadBalancer, error)
 	DeleteLoadBalancer(ctx context.Context, id string, cascade bool) error

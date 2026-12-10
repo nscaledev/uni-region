@@ -3522,6 +3522,15 @@ components:
           maximum: 86400
         pool:
           $ref: '#/components/schemas/loadBalancerPoolV2'
+    loadBalancerSizeV2:
+      description: |-
+        A load balancer's capacity tier. Every region offers the same sizes, and maps each
+        to a provider flavor.
+      type: string
+      enum:
+      - small
+      - medium
+      - large
     loadBalancerV2Spec:
       description: A load balancer's specification.
       type: object
@@ -3531,6 +3540,20 @@ components:
         publicIP:
           description: Whether to allocate a public IP.
           type: boolean
+        size:
+          description: |-
+            The load balancer's size. Omitted on create, the region's default size is used,
+            or none in a region that does not configure load balancer sizes, where an
+            explicit size is rejected. Omitted on update, the current size is kept. Once set
+            it can be changed but not removed; a load balancer read without one predates
+            sizes. Changing it builds a replacement load balancer and moves the public IP
+            to it once it is ready, so the public IP is kept and new connections see at
+            most a brief interruption, but connections open at the switch are reset and the
+            private VIP changes. The load balancer reads `provisioning` until the switch is
+            complete, and `vipAddress` is the new address once it reads `provisioned`. A
+            load balancer created with `vipAddress` cannot change size.
+          allOf:
+          - $ref: '#/components/schemas/loadBalancerSizeV2'
         listeners:
           description: A list of load balancer listeners.
           type: array
@@ -5210,6 +5233,7 @@ components:
             spec:
               networkId: 61f0ad85-3001-41cb-824a-e6a047668dfe
               publicIP: true
+              size: small
               vipAddress: 192.168.10.20
               listeners:
               - name: http

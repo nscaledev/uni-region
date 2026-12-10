@@ -19,6 +19,7 @@ package openstack
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/gophercloud/gophercloud/v2"
 	"github.com/gophercloud/gophercloud/v2/openstack"
@@ -96,9 +97,9 @@ func findExactResource[T any](resources []T, expectedName, resource string, getN
 	return result, nil
 }
 
-func findExactLoadBalancer(resources []loadbalancers.LoadBalancer, name string) (*loadbalancers.LoadBalancer, error) {
-	return findExactResource(resources, name, "load balancer", func(resource *loadbalancers.LoadBalancer) string {
-		return resource.Name
+func exactLoadBalancers(resources []loadbalancers.LoadBalancer, name string) []loadbalancers.LoadBalancer {
+	return slices.DeleteFunc(resources, func(resource loadbalancers.LoadBalancer) bool {
+		return resource.Name != name
 	})
 }
 
@@ -138,7 +139,9 @@ func (c *LoadBalancerClient) ListLoadBalancers(ctx context.Context, name string)
 	return loadbalancers.ExtractLoadBalancers(page)
 }
 
-func (c *LoadBalancerClient) GetLoadBalancer(ctx context.Context, loadBalancer *unikornv1.LoadBalancer) (*loadbalancers.LoadBalancer, error) {
+// GetLoadBalancers returns every Octavia load balancer named for the resource:
+// there is more than one while a resize replaces one.
+func (c *LoadBalancerClient) GetLoadBalancers(ctx context.Context, loadBalancer *unikornv1.LoadBalancer) ([]loadbalancers.LoadBalancer, error) {
 	name := loadBalancerName(loadBalancer)
 
 	result, err := c.ListLoadBalancers(ctx, name)
@@ -146,7 +149,7 @@ func (c *LoadBalancerClient) GetLoadBalancer(ctx context.Context, loadBalancer *
 		return nil, err
 	}
 
-	return findExactLoadBalancer(result, name)
+	return exactLoadBalancers(result, name), nil
 }
 
 func (c *LoadBalancerClient) CreateLoadBalancer(ctx context.Context, opts loadbalancers.CreateOptsBuilder) (*loadbalancers.LoadBalancer, error) {
