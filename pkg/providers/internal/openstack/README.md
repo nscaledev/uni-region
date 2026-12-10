@@ -529,7 +529,11 @@ The full operator procedure lives in [./ADMIN.md](./ADMIN.md).
     uses `openstack.defaultArchitecture`, with the same defensive legacy
     `x86_64` fallback as flavor conversion
   - an optional refresh-ahead cache exists because raw image API latency is too
-    expensive to expose directly to every caller
+    expensive to expose directly to every caller. It serves listing only, and
+    is per process: create and delete add to the cache of the replica that made
+    them, so a list through another replica lags by up to one refresh (a
+    minute). Single-image reads, and the read before a delete, go to Glance so
+    every replica agrees on whether an image exists
 - Quota and role behaviour are not purely discovered from OpenStack defaults.
   The package assumes and applies a managed-role model, including default role
   names such as `manager`, `member`, and `load-balancer_member`, unless region
@@ -1234,9 +1238,10 @@ projection, so a yielding or failing pass keeps the last one.
 - Image metadata translation is powerful but fragile. This package currently
   depends on OpenStack image properties carrying a large amount of semantic
   information correctly.
-- Image query, get, create, delete, and snapshot flows are tightly coupled to
-  the image cache path. When caching is disabled, large parts of the higher
-  image contract are effectively unavailable rather than merely slower.
+- Image query, create, delete, and snapshot flows require the image cache.
+  When caching is disabled, large parts of the higher image contract are
+  effectively unavailable rather than merely slower. Only `GetImage` works
+  without it.
 - The image query layer still contains its own comment admitting that some logic
   now operates on generic types and probably should not live here long term.
 - Some older assumptions still leak through in status fields and helper paths,

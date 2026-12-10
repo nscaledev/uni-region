@@ -20,7 +20,9 @@ normal CRUD-over-CRD pattern used by many other handlers.
   raw-format style bootable image
 - image provenance and ownership semantics are carried through tags and
   organization scoping
-- delete enforces ownership visibility and surfaces “still in use” conflicts
+- delete passes the organization to the provider, which checks ownership from
+  its one read of the image; the handler surfaces not found and “still in
+  use” conflicts
 
 ## Invariants And Guard Rails
 
@@ -33,8 +35,8 @@ normal CRUD-over-CRD pattern used by many other handlers.
 - Image visibility is provider-mediated, not inferred from CRD ancestry.
 - Imported images are tagged to distinguish provenance and organization
   ownership.
-- Delete only succeeds for images effectively owned by the caller's
-  organization.
+- Delete only succeeds for images owned by the caller's organization; the
+  provider enforces this, since it reads the image anyway.
 - `v2` query semantics are intentionally driven through provider query
   interfaces rather than reimplementing image indexing locally.
 

@@ -257,7 +257,7 @@ func withFailedImage(server *regionv1.Server) {
 }
 
 func expectFailedImage(provider *mocktypes.MockProvider) {
-	provider.EXPECT().GetImageUncached(gomock.Any(), gomock.Any(), gomock.Any()).
+	provider.EXPECT().GetImage(gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(&types.Image{ID: gateImageID, Status: types.ImageStatusFailed}, nil)
 }
 
@@ -302,7 +302,7 @@ func TestProvisionPreconditionsReportAFailedImageToTheProvider(t *testing.T) {
 	server := testProvisionServer(withFailedImage)
 
 	err := provisionWithKnown(t, server, true, nil, func(provider *mocktypes.MockProvider) {
-		provider.EXPECT().GetImageUncached(gomock.Any(), gomock.Any(), gomock.Any()).
+		provider.EXPECT().GetImage(gomock.Any(), gomock.Any(), gomock.Any()).
 			Return(&types.Image{ID: gateImageID, Status: types.ImageStatusFailed}, nil).Times(2)
 		provider.EXPECT().CreateServer(gomock.Any(), gomock.Any(), server, gomock.Any()).DoAndReturn(
 			func(ctx context.Context, _ *regionv1.Identity, _ *regionv1.Server, options *types.ServerCreateOptions) (types.ServerCreateResult, error) {
