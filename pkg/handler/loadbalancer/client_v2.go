@@ -185,11 +185,20 @@ func convertListenerStatusListV2(in []regionv1.LoadBalancerListenerStatus) *[]op
 	return &out
 }
 
+func convertSizeV2(in regionv1.LoadBalancerSize) *openapi.LoadBalancerSizeV2 {
+	if in == "" {
+		return nil
+	}
+
+	return ptr.To(openapi.LoadBalancerSizeV2(in))
+}
+
 func convertV2(in *regionv1.LoadBalancer) *openapi.LoadBalancerV2Read {
 	return &openapi.LoadBalancerV2Read{
 		Metadata: handlercommon.ProjectScopedReadMetadata(in, in.Spec.Tags),
 		Spec: openapi.LoadBalancerV2Spec{
 			PublicIP:  ptr.To(in.Spec.PublicIP),
+			Size:      convertSizeV2(in.Spec.Size),
 			Listeners: convertListenerListV2(in.Spec.Listeners),
 		},
 		Status: openapi.LoadBalancerV2Status{
@@ -621,7 +630,7 @@ func generateListenerListV2(in []openapi.LoadBalancerListenerV2) ([]regionv1.Loa
 	return out, nil
 }
 
-func (c *Client) generateV2(ctx context.Context, organizationID identityids.OrganizationID, projectID identityids.ProjectID, request *openapi.LoadBalancerV2Update, network *regionv1.Network, requestedVIPAddress *unikornv1core.IPv4Address) (*regionv1.LoadBalancer, error) {
+func (c *Client) generateV2(ctx context.Context, organizationID identityids.OrganizationID, projectID identityids.ProjectID, request *openapi.LoadBalancerV2Update, network *regionv1.Network, requestedVIPAddress *unikornv1core.IPv4Address, size regionv1.LoadBalancerSize) (*regionv1.LoadBalancer, error) {
 	listeners, err := generateListenerListV2(request.Spec.Listeners)
 	if err != nil {
 		return nil, err
@@ -638,6 +647,7 @@ func (c *Client) generateV2(ctx context.Context, organizationID identityids.Orga
 			Tags:                conversion.GenerateTagList(request.Metadata.Tags),
 			RequestedVIPAddress: requestedVIPAddress,
 			PublicIP:            request.Spec.PublicIP != nil && *request.Spec.PublicIP,
+			Size:                size,
 			Listeners:           listeners,
 		},
 	}
@@ -680,7 +690,53 @@ func allocationRequirements(publicIP bool) identityapi.ResourceAllocationList {
 	return out
 }
 
+// region returns the region the network belongs to.
+func (c *Client) region(ctx context.Context, network *regionv1.Network) (*regionv1.Region, error) {
+	region := &regionv1.Region{}
+
+	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: network.Labels[constants.RegionLabel]}, region); err != nil {
+		return nil, fmt.Errorf("%w: unable to lookup region", err)
+	}
+
+	return region, nil
+}
+
+// resolveSize returns the size to store: the requested one, or the fallback
+// when none is requested. The fallback needs no region check, so a request
+// that repeats the current size succeeds even if the region no longer
+// configures sizes.
+func resolveSize(region *regionv1.Region, requested *openapi.LoadBalancerSizeV2, fallback regionv1.LoadBalancerSize) (regionv1.LoadBalancerSize, error) {
+	if requested == nil || regionv1.LoadBalancerSize(*requested) == fallback {
+		return fallback, nil
+	}
+
+	size := regionv1.LoadBalancerSize(*requested)
+
+	if _, ok := region.LoadBalancerFlavorID(size); !ok {
+		return "", errors.HTTPUnprocessableContent("load balancer sizes are not available in the region")
+	}
+
+	return size, nil
+}
+
+// createSize resolves a new load balancer's size. The region's default is
+// stored, so a later change to it leaves the load balancer as it is.
+func (c *Client) createSize(ctx context.Context, network *regionv1.Network, requested *openapi.LoadBalancerSizeV2) (regionv1.LoadBalancerSize, error) {
+	region, err := c.region(ctx, network)
+	if err != nil {
+		return "", err
+	}
+
+	return resolveSize(region, requested, region.DefaultLoadBalancerSize())
+}
+
 func validateUpdateImmutability(current, required *regionv1.LoadBalancer) error {
+	// A resize builds a replacement that cannot take the requested address
+	// while the load balancer it replaces still holds it.
+	if required.Spec.Size != current.Spec.Size && current.Spec.RequestedVIPAddress != nil {
+		return errors.HTTPUnprocessableContent("size cannot be changed for a load balancer created with a vipAddress")
+	}
+
 	currentListeners := map[string]regionv1.LoadBalancerListener{}
 
 	for i := range current.Spec.Listeners {
@@ -719,16 +775,18 @@ type createSaga struct {
 	request             *openapi.LoadBalancerV2Update
 	network             *regionv1.Network
 	requestedVIPAddress *unikornv1core.IPv4Address
+	size                regionv1.LoadBalancerSize
 
 	loadBalancer *regionv1.LoadBalancer
 }
 
-func newCreateSaga(client *Client, request *openapi.LoadBalancerV2Update, network *regionv1.Network, requestedVIPAddress *unikornv1core.IPv4Address) *createSaga {
+func newCreateSaga(client *Client, request *openapi.LoadBalancerV2Update, network *regionv1.Network, requestedVIPAddress *unikornv1core.IPv4Address, size regionv1.LoadBalancerSize) *createSaga {
 	return &createSaga{
 		client:              client,
 		request:             request,
 		network:             network,
 		requestedVIPAddress: requestedVIPAddress,
+		size:                size,
 	}
 }
 
@@ -738,7 +796,7 @@ func (s *createSaga) generate(ctx context.Context) error {
 		return err
 	}
 
-	resource, err := s.client.generateV2(ctx, organizationID, projectID, s.request, s.network, s.requestedVIPAddress)
+	resource, err := s.client.generateV2(ctx, organizationID, projectID, s.request, s.network, s.requestedVIPAddress, s.size)
 	if err != nil {
 		return err
 	}
@@ -822,12 +880,17 @@ func (c *Client) CreateV2(ctx context.Context, request *openapi.LoadBalancerV2Cr
 		return nil, err
 	}
 
+	size, err := c.createSize(ctx, networkResource, request.Spec.Size)
+	if err != nil {
+		return nil, err
+	}
+
 	updateRequest, err := convertCreateToUpdateRequest(request)
 	if err != nil {
 		return nil, err
 	}
 
-	s := newCreateSaga(c, updateRequest, networkResource, requestedVIPAddressPtr)
+	s := newCreateSaga(c, updateRequest, networkResource, requestedVIPAddressPtr, size)
 
 	if err := saga.Run(ctx, s); err != nil {
 		return nil, err
@@ -842,16 +905,18 @@ type updateSaga struct {
 	current *regionv1.LoadBalancer
 	network *regionv1.Network
 	request *openapi.LoadBalancerV2Update
+	size    regionv1.LoadBalancerSize
 
 	updated *regionv1.LoadBalancer
 }
 
-func newUpdateSaga(client *Client, current *regionv1.LoadBalancer, network *regionv1.Network, request *openapi.LoadBalancerV2Update) *updateSaga {
+func newUpdateSaga(client *Client, current *regionv1.LoadBalancer, network *regionv1.Network, request *openapi.LoadBalancerV2Update, size regionv1.LoadBalancerSize) *updateSaga {
 	return &updateSaga{
 		client:  client,
 		current: current,
 		network: network,
 		request: request,
+		size:    size,
 	}
 }
 
@@ -861,7 +926,7 @@ func (s *updateSaga) generate(ctx context.Context) error {
 		return err
 	}
 
-	required, err := s.client.generateV2(ctx, organizationID, projectID, s.request, s.network, s.current.Spec.RequestedVIPAddress)
+	required, err := s.client.generateV2(ctx, organizationID, projectID, s.request, s.network, s.current.Spec.RequestedVIPAddress, s.size)
 	if err != nil {
 		return err
 	}
@@ -937,7 +1002,18 @@ func (c *Client) UpdateV2(ctx context.Context, loadBalancerID regionids.LoadBala
 		return nil, err
 	}
 
-	s := newUpdateSaga(c, current, networkResource, request)
+	region, err := c.region(ctx, networkResource)
+	if err != nil {
+		return nil, err
+	}
+
+	// Sizes are sticky: omitting one keeps it, and there is no way to clear it.
+	size, err := resolveSize(region, request.Spec.Size, current.Spec.Size)
+	if err != nil {
+		return nil, err
+	}
+
+	s := newUpdateSaga(c, current, networkResource, request, size)
 
 	if err := saga.Run(ctx, s); err != nil {
 		return nil, err
