@@ -2996,14 +2996,15 @@ func loadBalancerFloatingIPs(ctx context.Context, client FloatingIPInterface, lo
 }
 
 // reconcileLoadBalancerFloatingIP converges the load balancer's floating IP
-// onto the VIP port to match loadBalancer.Spec.PublicIP. The VIP port is
-// owned by Octavia, so the floating IP carries the load balancer's name as
-// its description to be found without it. A failed lookup keeps the last
-// observed public IP, since it says nothing about the address.
-func (p *Provider) reconcileLoadBalancerFloatingIP(ctx context.Context, client FloatingIPInterface, loadBalancer *unikornv1.LoadBalancer, vipPortID string) error {
+// onto the VIP port to match loadBalancer.Spec.PublicIP, moving it there from
+// any other port. The VIP port is owned by Octavia, so the floating IP carries
+// the load balancer's name as its description to be found without it; one
+// created before that is searched for on legacyPortIDs. A failed lookup keeps
+// the last observed public IP, since it says nothing about the address.
+func (p *Provider) reconcileLoadBalancerFloatingIP(ctx context.Context, client FloatingIPInterface, loadBalancer *unikornv1.LoadBalancer, vipPortID string, legacyPortIDs []string) error {
 	log := log.FromContext(ctx)
 
-	found, err := loadBalancerFloatingIPs(ctx, client, loadBalancer, []string{vipPortID})
+	found, err := loadBalancerFloatingIPs(ctx, client, loadBalancer, legacyPortIDs)
 	if err != nil {
 		return err
 	}
@@ -4174,14 +4175,25 @@ func (p *Provider) loadBalancerNetwork(ctx context.Context, loadBalancer *unikor
 //   - "PENDING_*": provisioners.ErrYield (transient; requeue)
 //   - anything else (incl. ""): wrapped coreerrors.ErrConsistency (terminal)
 func classifyOctaviaStatus(kind, name, status string) error {
-	switch status {
-	case "ACTIVE":
+	switch {
+	case status == "ACTIVE":
 		return nil
-	case "PENDING_CREATE", "PENDING_UPDATE", "PENDING_DELETE":
+	case octaviaPending(status):
 		return provisioners.ErrYield
 	default:
 		return fmt.Errorf("%w: octavia %s %q in unexpected state %q", coreerrors.ErrConsistency, kind, name, status)
 	}
+}
+
+// octaviaPending reports whether Octavia is still acting on a resource, which
+// it refuses to change until it settles.
+func octaviaPending(status string) bool {
+	switch status {
+	case "PENDING_CREATE", "PENDING_UPDATE", "PENDING_DELETE":
+		return true
+	}
+
+	return false
 }
 
 // parseIPv4Address parses a non-empty OpenStack-returned address string into
@@ -4313,10 +4325,25 @@ func buildListenerCreateOpts(loadBalancer *unikornv1.LoadBalancer, listener *uni
 	}
 }
 
-// loadBalancerSizeTag records the size an Octavia load balancer was built
-// with, since Octavia reports only the flavor and a flavor can be remapped.
+// loadBalancerSizeTagPrefix prefixes the tag recording the size an Octavia
+// load balancer was built with, since Octavia reports only the flavor and a
+// size can be remapped to another flavor.
+const loadBalancerSizeTagPrefix = "size="
+
 func loadBalancerSizeTag(size unikornv1.LoadBalancerSize) string {
-	return "size=" + string(size)
+	return loadBalancerSizeTagPrefix + string(size)
+}
+
+// octaviaLoadBalancerSize returns the size an Octavia load balancer was built
+// with, empty for one built without a size.
+func octaviaLoadBalancerSize(osLB *loadbalancers.LoadBalancer) unikornv1.LoadBalancerSize {
+	for _, tag := range osLB.Tags {
+		if size, ok := strings.CutPrefix(tag, loadBalancerSizeTagPrefix); ok {
+			return unikornv1.LoadBalancerSize(size)
+		}
+	}
+
+	return ""
 }
 
 // buildLoadBalancerCreateOpts builds the fully-populated nested CreateOpts tree
@@ -4379,46 +4406,128 @@ func buildLoadBalancerCreateOpts(region *unikornv1.Region, loadBalancer *unikorn
 	return opts, nil
 }
 
-// reconcileLoadBalancer ensures the Octavia load balancer (and on first create
-// its full nested tree) exists, returning the live resource. It never returns
-// ErrYield — the orchestrator decides whether to yield based on
-// ProvisioningStatus.
-func (p *Provider) reconcileLoadBalancer(ctx context.Context, lbClient LoadBalancingInterface, region *unikornv1.Region, loadBalancer *unikornv1.LoadBalancer, subnetID string) (*loadbalancers.LoadBalancer, error) {
-	log := log.FromContext(ctx)
+// partitionLoadBalancers splits the Octavia load balancers named for the
+// resource into the current one, built at the spec's size, and those a resize
+// replaced. Octavia cannot change a flavor in place, so a resize builds a
+// replacement alongside the load balancer still serving.
+func partitionLoadBalancers(loadBalancer *unikornv1.LoadBalancer, live []loadbalancers.LoadBalancer) (*loadbalancers.LoadBalancer, []loadbalancers.LoadBalancer, error) {
+	var (
+		current  *loadbalancers.LoadBalancer
+		replaced []loadbalancers.LoadBalancer
+	)
 
-	osLB, err := lbClient.GetLoadBalancer(ctx, loadBalancer)
-	if err != nil {
-		if !errors.Is(err, coreerrors.ErrResourceNotFound) {
-			return nil, err
+	for i := range live {
+		if octaviaLoadBalancerSize(&live[i]) != loadBalancer.Spec.Size {
+			replaced = append(replaced, live[i])
+
+			continue
 		}
 
-		log.V(1).Info("creating load balancer")
-
-		opts, err := buildLoadBalancerCreateOpts(region, loadBalancer, subnetID)
-		if err != nil {
-			return nil, err
+		if current != nil {
+			return nil, nil, fmt.Errorf("%w: found more than one load balancer %s of size %q", coreerrors.ErrConsistency, loadBalancerName(loadBalancer), loadBalancer.Spec.Size)
 		}
 
-		osLB, err = lbClient.CreateLoadBalancer(ctx, opts)
-		if err != nil {
-			return nil, err
+		current = &live[i]
+	}
+
+	return current, replaced, nil
+}
+
+func loadBalancerSizes(osLBs []loadbalancers.LoadBalancer) []unikornv1.LoadBalancerSize {
+	sizes := make([]unikornv1.LoadBalancerSize, len(osLBs))
+
+	for i := range osLBs {
+		sizes[i] = octaviaLoadBalancerSize(&osLBs[i])
+	}
+
+	return sizes
+}
+
+func loadBalancerVIPPortIDs(osLBs []loadbalancers.LoadBalancer) []string {
+	ids := make([]string, 0, len(osLBs))
+
+	for i := range osLBs {
+		if osLBs[i].VipPortID != "" {
+			ids = append(ids, osLBs[i].VipPortID)
 		}
 	}
 
-	if osLB.VipAddress != "" {
-		addr, err := parseIPv4Address(osLB.VipAddress)
-		if err != nil {
-			return nil, fmt.Errorf("load balancer %s VIP: %w", loadBalancer.Name, err)
+	return ids
+}
+
+func setLoadBalancerVIPAddress(loadBalancer *unikornv1.LoadBalancer, osLB *loadbalancers.LoadBalancer) error {
+	if osLB.VipAddress == "" {
+		return nil
+	}
+
+	addr, err := parseIPv4Address(osLB.VipAddress)
+	if err != nil {
+		return fmt.Errorf("load balancer %s VIP: %w", loadBalancer.Name, err)
+	}
+
+	loadBalancer.Status.VIPAddress = addr
+
+	return nil
+}
+
+// createOctaviaLoadBalancer creates the load balancer at the spec's size, as a
+// replacement for any others. A replacement cannot take a requested VIP while
+// the load balancer it replaces still holds it.
+func createOctaviaLoadBalancer(ctx context.Context, lbClient LoadBalancingInterface, region *unikornv1.Region, loadBalancer *unikornv1.LoadBalancer, subnetID string, replaced []loadbalancers.LoadBalancer) (*loadbalancers.LoadBalancer, error) {
+	log := log.FromContext(ctx)
+
+	if len(replaced) == 0 {
+		log.V(1).Info("creating load balancer")
+	} else {
+		if loadBalancer.Spec.RequestedVIPAddress != nil {
+			return nil, provisioners.Terminal(unikornv1core.ConditionReasonErrored, "the load balancer cannot change size because it was created with a vipAddress")
 		}
 
-		loadBalancer.Status.VIPAddress = addr
+		log.Info("creating replacement load balancer", "fromSizes", loadBalancerSizes(replaced), "toSize", loadBalancer.Spec.Size)
+	}
+
+	opts, err := buildLoadBalancerCreateOpts(region, loadBalancer, subnetID)
+	if err != nil {
+		return nil, err
+	}
+
+	return lbClient.CreateLoadBalancer(ctx, opts)
+}
+
+// reconcileLoadBalancer ensures the Octavia load balancer at the spec's size
+// (and on first create its full nested tree) exists, returning it and any
+// load balancers it replaces. While a replacement is built the VIP in status
+// stays the one still serving. It never returns ErrYield — the orchestrator
+// decides whether to yield based on ProvisioningStatus.
+func (p *Provider) reconcileLoadBalancer(ctx context.Context, lbClient LoadBalancingInterface, region *unikornv1.Region, loadBalancer *unikornv1.LoadBalancer, subnetID string) (*loadbalancers.LoadBalancer, []loadbalancers.LoadBalancer, error) {
+	live, err := lbClient.GetLoadBalancers(ctx, loadBalancer)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	osLB, replaced, err := partitionLoadBalancers(loadBalancer, live)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if osLB == nil {
+		osLB, err = createOctaviaLoadBalancer(ctx, lbClient, region, loadBalancer, subnetID, replaced)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	if len(replaced) == 0 {
+		if err := setLoadBalancerVIPAddress(loadBalancer, osLB); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	if loadBalancer.Spec.RequestedVIPAddress != nil && osLB.VipAddress != "" && osLB.VipAddress != loadBalancer.Spec.RequestedVIPAddress.String() {
-		return nil, fmt.Errorf("%w: load balancer %s VIP %s does not match requested %s", coreerrors.ErrConsistency, loadBalancer.Name, osLB.VipAddress, loadBalancer.Spec.RequestedVIPAddress.String())
+		return nil, nil, fmt.Errorf("%w: load balancer %s VIP %s does not match requested %s", coreerrors.ErrConsistency, loadBalancer.Name, osLB.VipAddress, loadBalancer.Spec.RequestedVIPAddress.String())
 	}
 
-	return osLB, nil
+	return osLB, replaced, nil
 }
 
 // reconcilePool ensures the Octavia pool for a listener exists, and that its
@@ -4873,14 +4982,33 @@ func (p *Provider) CreateLoadBalancer(ctx context.Context, identity *unikornv1.I
 // balancing client. Split from CreateLoadBalancer so unit tests can inject a
 // mock without standing up a service principal.
 //
+// A resize builds a replacement load balancer at the new size alongside the
+// one serving. Once the replacement's topology has converged the floating IP
+// moves to it and the replaced load balancers are deleted. Until they are
+// gone every pass yields, so the resource reads provisioning until status
+// carries the replacement's VIP: clients that cannot observe a VIP change,
+// such as a Kubernetes cloud controller, read it once provisioned.
+//
 //nolint:cyclop
 func (p *Provider) createLoadBalancer(ctx context.Context, lbClient LoadBalancingInterface, fipClient FloatingIPInterface, region *unikornv1.Region, loadBalancer *unikornv1.LoadBalancer, subnetID string) error {
-	osLB, err := p.reconcileLoadBalancer(ctx, lbClient, region, loadBalancer, subnetID)
+	osLB, replaced, err := p.reconcileLoadBalancer(ctx, lbClient, region, loadBalancer, subnetID)
 	if err != nil {
 		return err
 	}
 
-	if err := classifyOctaviaStatus("loadbalancer", osLB.Name, osLB.ProvisioningStatus); err != nil {
+	// A load balancer just created has no VIP port yet, and an empty port
+	// would match every floating IP in the project.
+	legacyPortIDs := loadBalancerVIPPortIDs(append([]loadbalancers.LoadBalancer{*osLB}, replaced...))
+
+	// Taking the public IP away needs no load balancer to be ready, so a
+	// replacement Octavia is building or failed to build cannot hold it up.
+	if !loadBalancer.Spec.PublicIP {
+		if err := p.reconcileLoadBalancerFloatingIP(ctx, fipClient, loadBalancer, osLB.VipPortID, legacyPortIDs); err != nil {
+			return err
+		}
+	}
+
+	if err := classifyLoadBalancer(osLB, replaced); err != nil {
 		return err
 	}
 
@@ -4893,17 +5021,69 @@ func (p *Provider) createLoadBalancer(ctx context.Context, lbClient LoadBalancin
 		return fmt.Errorf("%w: load balancer %s has VIP %s but no VIP port", coreerrors.ErrConsistency, loadBalancer.Name, osLB.VipAddress)
 	}
 
-	if err := p.reconcileLoadBalancerFloatingIP(ctx, fipClient, loadBalancer, osLB.VipPortID); err != nil {
-		return err
+	// Without a resize the public IP need not wait for the topology; a
+	// replacement takes it only once it can serve.
+	if loadBalancer.Spec.PublicIP && len(replaced) == 0 {
+		if err := p.reconcileLoadBalancerFloatingIP(ctx, fipClient, loadBalancer, osLB.VipPortID, legacyPortIDs); err != nil {
+			return err
+		}
 	}
 
-	mutated, err := p.pruneOrphanedListenersOnce(ctx, lbClient, loadBalancer, osLB.ID)
+	listenerStatuses, err := p.reconcileLoadBalancerTopology(ctx, lbClient, loadBalancer, osLB.ID)
 	if err != nil {
 		return err
 	}
 
-	if mutated {
+	if loadBalancer.Spec.PublicIP && len(replaced) != 0 {
+		if err := p.reconcileLoadBalancerFloatingIP(ctx, fipClient, loadBalancer, osLB.VipPortID, legacyPortIDs); err != nil {
+			return err
+		}
+	}
+
+	// Only a converged pass replaces the observation; every early return keeps
+	// the last one, which during a resize describes the load balancer serving.
+	if err := setLoadBalancerVIPAddress(loadBalancer, osLB); err != nil {
+		return err
+	}
+
+	loadBalancer.Status.Listeners = listenerStatuses
+
+	remain, err := deleteOctaviaLoadBalancers(ctx, lbClient, replaced, "deleting replaced load balancer")
+	if err != nil {
+		return err
+	}
+
+	if remain {
 		return provisioners.ErrYield
+	}
+
+	return nil
+}
+
+// classifyLoadBalancer maps the current load balancer's provisioning status
+// to a reconcile outcome. A replacement Octavia failed to build leaves the
+// replaced load balancer serving, and only a change of size can recover it.
+func classifyLoadBalancer(osLB *loadbalancers.LoadBalancer, replaced []loadbalancers.LoadBalancer) error {
+	if len(replaced) != 0 && osLB.ProvisioningStatus == "ERROR" {
+		return provisioners.UserActionRequired(unikornv1core.ConditionReasonErrored, "resizing the load balancer failed; it is still serving at its previous size; change the size to recover")
+	}
+
+	return classifyOctaviaStatus("loadbalancer", osLB.Name, osLB.ProvisioningStatus)
+}
+
+// reconcileLoadBalancerTopology converges the listeners, pools, members and
+// health monitors of an Octavia load balancer, returning the member health
+// observed once everything has converged.
+//
+//nolint:cyclop
+func (p *Provider) reconcileLoadBalancerTopology(ctx context.Context, lbClient LoadBalancingInterface, loadBalancer *unikornv1.LoadBalancer, loadBalancerID string) ([]unikornv1.LoadBalancerListenerStatus, error) {
+	mutated, err := p.pruneOrphanedListenersOnce(ctx, lbClient, loadBalancer, loadBalancerID)
+	if err != nil {
+		return nil, err
+	}
+
+	if mutated {
+		return nil, provisioners.ErrYield
 	}
 
 	listenerStatuses := make([]unikornv1.LoadBalancerListenerStatus, 0, len(loadBalancer.Spec.Listeners))
@@ -4911,31 +5091,31 @@ func (p *Provider) createLoadBalancer(ctx context.Context, lbClient LoadBalancin
 	for i := range loadBalancer.Spec.Listeners {
 		listener := &loadBalancer.Spec.Listeners[i]
 
-		pool, err := p.reconcilePool(ctx, lbClient, loadBalancer, listener, osLB.ID)
+		pool, err := p.reconcilePool(ctx, lbClient, loadBalancer, listener, loadBalancerID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		if err := classifyOctaviaStatus("pool", pool.Name, pool.ProvisioningStatus); err != nil {
-			return err
+			return nil, err
 		}
 
-		osListener, err := p.reconcileListener(ctx, lbClient, loadBalancer, listener, osLB.ID, pool.ID)
+		osListener, err := p.reconcileListener(ctx, lbClient, loadBalancer, listener, loadBalancerID, pool.ID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		if err := classifyOctaviaStatus("listener", osListener.Name, osListener.ProvisioningStatus); err != nil {
-			return err
+			return nil, err
 		}
 
 		members, mutated, err := p.reconcileMembers(ctx, lbClient, loadBalancer, listener, pool.ID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		if mutated {
-			return provisioners.ErrYield
+			return nil, provisioners.ErrYield
 		}
 
 		listenerStatuses = append(listenerStatuses, loadBalancerListenerStatus(ctx, listener, members))
@@ -4943,29 +5123,58 @@ func (p *Provider) createLoadBalancer(ctx context.Context, lbClient LoadBalancin
 		if listener.Pool.HealthCheck != nil {
 			osMonitor, err := p.reconcileMonitor(ctx, lbClient, loadBalancer, listener, pool.ID)
 			if err != nil {
-				return err
+				return nil, err
 			}
 
 			if err := classifyOctaviaStatus("monitor", osMonitor.Name, osMonitor.ProvisioningStatus); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
 
-	mutated, err = p.pruneOrphanedPoolsAndMonitorsOnce(ctx, lbClient, loadBalancer, osLB.ID)
+	mutated, err = p.pruneOrphanedPoolsAndMonitorsOnce(ctx, lbClient, loadBalancer, loadBalancerID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if mutated {
-		return provisioners.ErrYield
+		return nil, provisioners.ErrYield
 	}
 
-	// Only a converged pass replaces the observation; every early return keeps
-	// the last one.
-	loadBalancer.Status.Listeners = listenerStatuses
+	return listenerStatuses, nil
+}
 
-	return nil
+// deleteOctaviaLoadBalancers cascade-deletes the load balancers, skipping any
+// Octavia is still acting on, and reports whether any may remain. Already
+// absent load balancers are deleted.
+func deleteOctaviaLoadBalancers(ctx context.Context, lbClient LoadBalancingInterface, osLBs []loadbalancers.LoadBalancer, message string) (bool, error) {
+	log := log.FromContext(ctx)
+
+	remain := false
+
+	for i := range osLBs {
+		osLB := &osLBs[i]
+
+		if octaviaPending(osLB.ProvisioningStatus) {
+			remain = true
+
+			continue
+		}
+
+		log.Info(message, "loadBalancerID", osLB.ID, "size", octaviaLoadBalancerSize(osLB))
+
+		if err := lbClient.DeleteLoadBalancer(ctx, osLB.ID, true); err != nil {
+			if !gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
+				return false, err
+			}
+
+			continue
+		}
+
+		remain = true
+	}
+
+	return remain, nil
 }
 
 // DeleteLoadBalancer removes the Octavia topology and any attached floating
@@ -4997,55 +5206,32 @@ func (p *Provider) DeleteLoadBalancer(ctx context.Context, identity *unikornv1.I
 // deleteLoadBalancer drives the delete flow against resolved clients. Split
 // from DeleteLoadBalancer so unit tests can inject mocks without standing up a
 // service principal. Cleanup order: floating IPs first, found by description
-// whether or not the load balancer remains, then cascade-delete the load
-// balancer, which removes the VIP port a legacy floating IP is found by.
-// Already-absent resources are success.
-//
-//nolint:cyclop
+// whether or not a load balancer remains, then cascade-delete every load
+// balancer named for the resource, which removes the VIP ports a legacy
+// floating IP is found by. Already-absent resources are success.
 func (p *Provider) deleteLoadBalancer(ctx context.Context, lbClient LoadBalancingInterface, fipClient FloatingIPInterface, loadBalancer *unikornv1.LoadBalancer) error {
-	log := log.FromContext(ctx)
-
-	osLB, err := lbClient.GetLoadBalancer(ctx, loadBalancer)
-	if err != nil && !errors.Is(err, coreerrors.ErrResourceNotFound) {
+	osLBs, err := lbClient.GetLoadBalancers(ctx, loadBalancer)
+	if err != nil {
 		return err
 	}
 
-	var vipPortIDs []string
-
-	if osLB != nil && osLB.VipPortID != "" {
-		vipPortIDs = append(vipPortIDs, osLB.VipPortID)
-	}
-
-	if err := deleteLoadBalancerFloatingIPs(ctx, fipClient, loadBalancer, vipPortIDs); err != nil {
+	if err := deleteLoadBalancerFloatingIPs(ctx, fipClient, loadBalancer, loadBalancerVIPPortIDs(osLBs)); err != nil {
 		return err
 	}
 
 	loadBalancer.Status.PublicIP = nil
 
-	// VIPAddress stays until the load balancer is confirmed gone.
-	if osLB == nil {
-		loadBalancer.Status.VIPAddress = nil
-
-		return nil
+	remain, err := deleteOctaviaLoadBalancers(ctx, lbClient, osLBs, "deleting load balancer")
+	if err != nil {
+		return err
 	}
 
-	if osLB.ProvisioningStatus == "PENDING_CREATE" ||
-		osLB.ProvisioningStatus == "PENDING_UPDATE" ||
-		osLB.ProvisioningStatus == "PENDING_DELETE" {
+	// VIPAddress stays until every load balancer is confirmed gone.
+	if remain {
 		return provisioners.ErrYield
 	}
 
-	log.V(1).Info("deleting load balancer")
+	loadBalancer.Status.VIPAddress = nil
 
-	if err := lbClient.DeleteLoadBalancer(ctx, osLB.ID, true); err != nil {
-		if !gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
-			return err
-		}
-
-		loadBalancer.Status.VIPAddress = nil
-
-		return nil
-	}
-
-	return provisioners.ErrYield
+	return nil
 }

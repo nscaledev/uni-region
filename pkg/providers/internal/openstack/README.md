@@ -1153,7 +1153,11 @@ Those names are not just cosmetic. They are the linkage contract that lets the
 provider re-find and converge existing Octavia resources without mirrored
 provider-state CRDs. Octavia list filters are fuzzy in the same way as other
 OpenStack name filters, so the client always post-filters returned resources by
-exact name and treats duplicate exact matches as consistency errors.
+exact name and treats duplicate exact matches as consistency errors. The one
+exception is the load balancer itself: a resize leaves two with the same name
+for a while, told apart by their size tags (see below). Listener, pool and
+monitor lookups are scoped by load balancer or pool ID, so the two keep
+separate children.
 
 Octavia provisioning status controls the reconcile outcome:
 
@@ -1188,6 +1192,60 @@ flavor without rebuilding what already exists. A load balancer without a size
 is created with neither, so Octavia uses its default flavor. A size the region
 no longer maps is a consistency error at create, reachable only if the
 region's configuration was removed after the load balancer was given a size.
+
+### Resizing
+
+Octavia cannot change a load balancer's flavor in place, so a resize builds a
+replacement and moves the floating IP to it: make before break. The size tag,
+not the flavor, is the trigger: the load balancer whose tag matches
+`spec.size` is current, an untagged one is current for a resource without a
+size, and every other load balancer with the name is replaced. More than one
+current load balancer is a consistency error. Each pass:
+
+1. Creates the current load balancer if there is none. A replacement takes no
+   requested VIP, because the load balancer it replaces still holds it; a
+   resource created with `vipAddress` that has a replaced load balancer is a
+   terminal error. The handler refuses such resizes, so this is reachable only
+   through the rollout window described in [ADMIN.md](./ADMIN.md#load-balancer-sizes).
+2. Converges the floating IP onto the current load balancer, as without a
+   resize, unless a replaced load balancer exists and `publicIP` is on: then
+   the floating IP stays where it is until the cut-over. Turning `publicIP` off
+   deletes it at once, resize or not, before the current load balancer's
+   status is checked, so a replacement still building or failed cannot hold
+   it up.
+3. Converges the current load balancer's topology. A replacement Octavia
+   reports `ERROR` is a user-action-required error: the replaced load balancer
+   and the floating IP are untouched and keep serving, and the failed
+   replacement stays until the size changes. Changing it back makes the
+   original current again, so the failed replacement becomes a replaced load
+   balancer and is deleted. A load balancer without a size cannot go back, so
+   it changes to another size instead, whose replacement deletes both at its
+   cut-over. Retrying the same size needs the failed replacement gone first
+   (see [ADMIN.md](./ADMIN.md#load-balancer-sizes)).
+4. Once the topology has converged in this pass, cuts over: moves the floating
+   IP onto the current VIP port, writes the current VIP and listener status, and
+   cascade-deletes the replaced load balancers, skipping any Octavia is still
+   acting on. While any remains the pass yields.
+
+The cut-over waits for Octavia `ACTIVE` on the load balancer, listeners, pools
+and monitors, not for members to read online: gating on member health would
+block a resize forever behind a member that is legitimately down, so a
+health-checked replacement can take the floating IP before its first check.
+
+Until the cut-over, `status.vipAddress` and `status.listeners` describe the
+load balancer still serving. Because every pass yields while a replaced load
+balancer remains, no pass succeeds, and the resource never reads
+`provisioned`, while `status.vipAddress` holds a replaced load balancer's VIP.
+That matters to clients that cannot observe a VIP change, such as the
+Kubernetes cloud controller, which publishes the VIP of an internal load
+balancer only when it reconciles the Service: they wait for `provisioned` on
+the updated generation and then read the new VIP.
+
+The private VIP always changes on a resize and connections open at the
+cut-over are reset; the public IP is kept. A resize briefly needs a second
+load balancer's worth of Octavia capacity in the service project. Spec changes
+made during a resize reach only the replacement. Deprovisioning deletes the
+floating IPs, then every load balancer with the name.
 
 There are a few Octavia-specific constraints worth preserving:
 

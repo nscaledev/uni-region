@@ -1154,19 +1154,19 @@ func (mr *MockLoadBalancerInterfaceMockRecorder) DeleteLoadBalancer(ctx, id, cas
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteLoadBalancer", reflect.TypeOf((*MockLoadBalancerInterface)(nil).DeleteLoadBalancer), ctx, id, cascade)
 }
 
-// GetLoadBalancer mocks base method.
-func (m *MockLoadBalancerInterface) GetLoadBalancer(ctx context.Context, loadBalancer *v1alpha1.LoadBalancer) (*loadbalancers.LoadBalancer, error) {
+// GetLoadBalancers mocks base method.
+func (m *MockLoadBalancerInterface) GetLoadBalancers(ctx context.Context, loadBalancer *v1alpha1.LoadBalancer) ([]loadbalancers.LoadBalancer, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetLoadBalancer", ctx, loadBalancer)
-	ret0, _ := ret[0].(*loadbalancers.LoadBalancer)
+	ret := m.ctrl.Call(m, "GetLoadBalancers", ctx, loadBalancer)
+	ret0, _ := ret[0].([]loadbalancers.LoadBalancer)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// GetLoadBalancer indicates an expected call of GetLoadBalancer.
-func (mr *MockLoadBalancerInterfaceMockRecorder) GetLoadBalancer(ctx, loadBalancer any) *gomock.Call {
+// GetLoadBalancers indicates an expected call of GetLoadBalancers.
+func (mr *MockLoadBalancerInterfaceMockRecorder) GetLoadBalancers(ctx, loadBalancer any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetLoadBalancer", reflect.TypeOf((*MockLoadBalancerInterface)(nil).GetLoadBalancer), ctx, loadBalancer)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetLoadBalancers", reflect.TypeOf((*MockLoadBalancerInterface)(nil).GetLoadBalancers), ctx, loadBalancer)
 }
 
 // ListLoadBalancers mocks base method.
@@ -1710,19 +1710,19 @@ func (mr *MockLoadBalancingInterfaceMockRecorder) GetListener(ctx, loadBalancerI
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetListener", reflect.TypeOf((*MockLoadBalancingInterface)(nil).GetListener), ctx, loadBalancerID, loadBalancer, listener)
 }
 
-// GetLoadBalancer mocks base method.
-func (m *MockLoadBalancingInterface) GetLoadBalancer(ctx context.Context, loadBalancer *v1alpha1.LoadBalancer) (*loadbalancers.LoadBalancer, error) {
+// GetLoadBalancers mocks base method.
+func (m *MockLoadBalancingInterface) GetLoadBalancers(ctx context.Context, loadBalancer *v1alpha1.LoadBalancer) ([]loadbalancers.LoadBalancer, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetLoadBalancer", ctx, loadBalancer)
-	ret0, _ := ret[0].(*loadbalancers.LoadBalancer)
+	ret := m.ctrl.Call(m, "GetLoadBalancers", ctx, loadBalancer)
+	ret0, _ := ret[0].([]loadbalancers.LoadBalancer)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// GetLoadBalancer indicates an expected call of GetLoadBalancer.
-func (mr *MockLoadBalancingInterfaceMockRecorder) GetLoadBalancer(ctx, loadBalancer any) *gomock.Call {
+// GetLoadBalancers indicates an expected call of GetLoadBalancers.
+func (mr *MockLoadBalancingInterfaceMockRecorder) GetLoadBalancers(ctx, loadBalancer any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetLoadBalancer", reflect.TypeOf((*MockLoadBalancingInterface)(nil).GetLoadBalancer), ctx, loadBalancer)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetLoadBalancers", reflect.TypeOf((*MockLoadBalancingInterface)(nil).GetLoadBalancers), ctx, loadBalancer)
 }
 
 // GetMonitor mocks base method.

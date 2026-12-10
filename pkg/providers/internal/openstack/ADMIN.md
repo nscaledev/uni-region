@@ -258,6 +258,39 @@ balancers created before sizes existed.
 - Removing the block leaves sized load balancers running, but resizing one, or
   rebuilding one whose Octavia load balancer is gone, fails until the block is
   restored.
+- A resize builds a second Octavia load balancer alongside the first, so the
+  service project needs room for both until the old one is deleted.
+
+A load balancer created in the rollout window above has a size but an
+untagged Octavia load balancer, which the controller treats as one to replace.
+To keep it, and its private VIP, tag it with its size before the newer
+controller reaches it:
+
+```bash
+openstack loadbalancer set --tag size=<spec.size> lb-<load balancer id>
+```
+
+This is the only recovery for one created with a `vipAddress`: its address
+cannot move to a replacement while the original holds it, so without the tag
+it reports a terminal error.
+
+A resize whose replacement Octavia fails to build, for example for lack of
+capacity, leaves the original serving and the load balancer reading `error`.
+The failed replacement stays, tagged with the new size and in `ERROR`, until
+the user changes the size. A load balancer that had no size, including one
+from the rollout window above, cannot change back, so to retry the same size
+once the cause is fixed, delete the failed replacement and the controller
+builds it again at its next poll:
+
+```bash
+openstack loadbalancer list --name lb-<load balancer id> --tags size=<spec.size>
+openstack loadbalancer delete --cascade <failed replacement id>
+```
+
+Rolling the controller back to a release without sizes mid-resize leaves two
+Octavia load balancers with the same name, which the older controller reports
+as a consistency error until the newer one returns and finishes the resize.
+The older controller otherwise ignores sizes and floating IP descriptions.
 
 ## Changing A Service Catalog Endpoint
 

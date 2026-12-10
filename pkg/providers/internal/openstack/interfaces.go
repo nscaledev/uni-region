@@ -110,7 +110,7 @@ type NetworkingInterface interface {
 
 type LoadBalancerInterface interface {
 	ListLoadBalancers(ctx context.Context, name string) ([]loadbalancers.LoadBalancer, error)
-	GetLoadBalancer(ctx context.Context, loadBalancer *unikornv1.LoadBalancer) (*loadbalancers.LoadBalancer, error)
+	GetLoadBalancers(ctx context.Context, loadBalancer *unikornv1.LoadBalancer) ([]loadbalancers.LoadBalancer, error)
 	CreateLoadBalancer(ctx context.Context, opts loadbalancers.CreateOptsBuilder) (*loadbalancers.LoadBalancer, error)
 	UpdateLoadBalancer(ctx context.Context, id string, opts loadbalancers.UpdateOptsBuilder) (*loadbalancers.LoadBalancer, error)
 	DeleteLoadBalancer(ctx context.Context, id string, cascade bool) error
