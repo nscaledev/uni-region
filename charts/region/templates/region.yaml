@@ -72,5 +72,9 @@ spec:
       {{ printf "blockStorage:" | nindent 4 }}
       {{- toYaml $blockStorage | nindent 6 }}
     {{- end }}
+    {{- with $loadBalancer := $openstack.loadBalancer -}}
+      {{ printf "loadBalancer:" | nindent 4 }}
+      {{- toYaml $loadBalancer | nindent 6 }}
+    {{- end }}
   {{- end }}
 {{- end }}

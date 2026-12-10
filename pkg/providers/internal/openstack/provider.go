@@ -4313,9 +4313,17 @@ func buildListenerCreateOpts(loadBalancer *unikornv1.LoadBalancer, listener *uni
 	}
 }
 
+// loadBalancerSizeTag records the size an Octavia load balancer was built
+// with, since Octavia reports only the flavor and a flavor can be remapped.
+func loadBalancerSizeTag(size unikornv1.LoadBalancerSize) string {
+	return "size=" + string(size)
+}
+
 // buildLoadBalancerCreateOpts builds the fully-populated nested CreateOpts tree
-// used when the load balancer does not yet exist.
-func buildLoadBalancerCreateOpts(loadBalancer *unikornv1.LoadBalancer, subnetID string) loadbalancers.CreateOpts {
+// used when the load balancer does not yet exist. A sized load balancer gets
+// its size's flavor and a tag recording the size; an unsized one gets neither
+// and Octavia's default flavor.
+func buildLoadBalancerCreateOpts(region *unikornv1.Region, loadBalancer *unikornv1.LoadBalancer, subnetID string) (loadbalancers.CreateOpts, error) {
 	opts := loadbalancers.CreateOpts{
 		Name:        loadBalancerName(loadBalancer),
 		VipSubnetID: subnetID,
@@ -4323,6 +4331,16 @@ func buildLoadBalancerCreateOpts(loadBalancer *unikornv1.LoadBalancer, subnetID 
 
 	if loadBalancer.Spec.RequestedVIPAddress != nil {
 		opts.VipAddress = loadBalancer.Spec.RequestedVIPAddress.String()
+	}
+
+	if size := loadBalancer.Spec.Size; size != "" {
+		flavorID, ok := region.LoadBalancerFlavorID(size)
+		if !ok {
+			return loadbalancers.CreateOpts{}, fmt.Errorf("%w: the region does not configure load balancer flavors", coreerrors.ErrConsistency)
+		}
+
+		opts.FlavorID = flavorID
+		opts.Tags = []string{loadBalancerSizeTag(size)}
 	}
 
 	opts.Listeners = make([]listeners.CreateOpts, len(loadBalancer.Spec.Listeners))
@@ -4358,14 +4376,14 @@ func buildLoadBalancerCreateOpts(loadBalancer *unikornv1.LoadBalancer, subnetID 
 		}
 	}
 
-	return opts
+	return opts, nil
 }
 
 // reconcileLoadBalancer ensures the Octavia load balancer (and on first create
 // its full nested tree) exists, returning the live resource. It never returns
 // ErrYield — the orchestrator decides whether to yield based on
 // ProvisioningStatus.
-func (p *Provider) reconcileLoadBalancer(ctx context.Context, lbClient LoadBalancingInterface, loadBalancer *unikornv1.LoadBalancer, subnetID string) (*loadbalancers.LoadBalancer, error) {
+func (p *Provider) reconcileLoadBalancer(ctx context.Context, lbClient LoadBalancingInterface, region *unikornv1.Region, loadBalancer *unikornv1.LoadBalancer, subnetID string) (*loadbalancers.LoadBalancer, error) {
 	log := log.FromContext(ctx)
 
 	osLB, err := lbClient.GetLoadBalancer(ctx, loadBalancer)
@@ -4376,7 +4394,10 @@ func (p *Provider) reconcileLoadBalancer(ctx context.Context, lbClient LoadBalan
 
 		log.V(1).Info("creating load balancer")
 
-		opts := buildLoadBalancerCreateOpts(loadBalancer, subnetID)
+		opts, err := buildLoadBalancerCreateOpts(region, loadBalancer, subnetID)
+		if err != nil {
+			return nil, err
+		}
 
 		osLB, err = lbClient.CreateLoadBalancer(ctx, opts)
 		if err != nil {
@@ -4830,6 +4851,11 @@ func (p *Provider) CreateLoadBalancer(ctx context.Context, identity *unikornv1.I
 
 	subnetID := *network.Status.Openstack.SubnetID
 
+	region, err := p.Region(ctx)
+	if err != nil {
+		return err
+	}
+
 	lbClient, err := p.loadBalancerFromServicePrincipal(ctx, identity)
 	if err != nil {
 		return err
@@ -4840,7 +4866,7 @@ func (p *Provider) CreateLoadBalancer(ctx context.Context, identity *unikornv1.I
 		return err
 	}
 
-	return p.createLoadBalancer(ctx, lbClient, networking, loadBalancer, subnetID)
+	return p.createLoadBalancer(ctx, lbClient, networking, region, loadBalancer, subnetID)
 }
 
 // createLoadBalancer drives the reconcile-up flow against a resolved load
@@ -4848,8 +4874,8 @@ func (p *Provider) CreateLoadBalancer(ctx context.Context, identity *unikornv1.I
 // mock without standing up a service principal.
 //
 //nolint:cyclop
-func (p *Provider) createLoadBalancer(ctx context.Context, lbClient LoadBalancingInterface, fipClient FloatingIPInterface, loadBalancer *unikornv1.LoadBalancer, subnetID string) error {
-	osLB, err := p.reconcileLoadBalancer(ctx, lbClient, loadBalancer, subnetID)
+func (p *Provider) createLoadBalancer(ctx context.Context, lbClient LoadBalancingInterface, fipClient FloatingIPInterface, region *unikornv1.Region, loadBalancer *unikornv1.LoadBalancer, subnetID string) error {
+	osLB, err := p.reconcileLoadBalancer(ctx, lbClient, region, loadBalancer, subnetID)
 	if err != nil {
 		return err
 	}

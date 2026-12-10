@@ -214,6 +214,51 @@ spec:
           encrypted: true
 ```
 
+### Load Balancer Sizes
+
+Users choose a load balancer size, `small`, `medium` or `large`, and the
+`Region` maps each one to an Octavia flavor. Every region offers the same
+sizes, so a region that configures any must map all three. Create a flavor
+for each size first, for example:
+
+```bash
+openstack loadbalancer flavorprofile create --name amphora-4c \
+    --provider amphora --flavor-data '{"compute_flavor": "<nova flavor id>"}'
+openstack loadbalancer flavor create --name lb-medium \
+    --flavorprofile amphora-4c --enable
+```
+
+Then add the mapping to the `Region`:
+
+```yaml
+spec:
+  openstack:
+    loadBalancer:
+      # Optional, defaults to small.
+      defaultSize: small
+      flavors:
+        small: <octavia flavor id>
+        medium: <octavia flavor id>
+        large: <octavia flavor id>
+```
+
+A new load balancer that requests no size gets `defaultSize`, and that size is
+stored on it, so changing the default later does not affect existing load
+balancers. Without the block the region offers no sizes: a request for one is
+rejected and new load balancers use Octavia's default flavor, as do load
+balancers created before sizes existed.
+
+- Deploy the release that understands sizes to every region controller before
+  configuring sizes. A load balancer created while the API knows sizes and the
+  controller does not is built without the size tag, and the newer controller
+  then rebuilds it once, which changes its private VIP.
+- Remapping a size to another flavor does not rebuild load balancers already
+  built at that size; only new load balancers and later resizes use the new
+  flavor.
+- Removing the block leaves sized load balancers running, but resizing one, or
+  rebuilding one whose Octavia load balancer is gone, fails until the block is
+  restored.
+
 ## Changing A Service Catalog Endpoint
 
 **Changing a service's endpoint in Keystone requires the region controllers to be

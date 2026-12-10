@@ -397,8 +397,8 @@ func LoadBalancerNetwork(ctx context.Context, p *Provider, loadBalancer *unikorn
 	return p.loadBalancerNetwork(ctx, loadBalancer)
 }
 
-func ReconcileLoadBalancer(ctx context.Context, p *Provider, lbClient LoadBalancingInterface, loadBalancer *unikornv1.LoadBalancer, subnetID string) (*loadbalancers.LoadBalancer, error) {
-	return p.reconcileLoadBalancer(ctx, lbClient, loadBalancer, subnetID)
+func ReconcileLoadBalancer(ctx context.Context, p *Provider, lbClient LoadBalancingInterface, region *unikornv1.Region, loadBalancer *unikornv1.LoadBalancer, subnetID string) (*loadbalancers.LoadBalancer, error) {
+	return p.reconcileLoadBalancer(ctx, lbClient, region, loadBalancer, subnetID)
 }
 
 func ReconcileListener(ctx context.Context, p *Provider, lbClient LoadBalancingInterface, loadBalancer *unikornv1.LoadBalancer, listener *unikornv1.LoadBalancerListener, loadBalancerID, defaultPoolID string) (*listeners.Listener, error) {
@@ -429,8 +429,8 @@ func PruneOrphanedPoolsAndMonitorsOnce(ctx context.Context, p *Provider, lbClien
 	return p.pruneOrphanedPoolsAndMonitorsOnce(ctx, lbClient, loadBalancer, loadBalancerID)
 }
 
-func CreateLoadBalancerWithClient(ctx context.Context, p *Provider, lbClient LoadBalancingInterface, fipClient FloatingIPInterface, loadBalancer *unikornv1.LoadBalancer, subnetID string) error {
-	return p.createLoadBalancer(ctx, lbClient, fipClient, loadBalancer, subnetID)
+func CreateLoadBalancerWithClient(ctx context.Context, p *Provider, lbClient LoadBalancingInterface, fipClient FloatingIPInterface, region *unikornv1.Region, loadBalancer *unikornv1.LoadBalancer, subnetID string) error {
+	return p.createLoadBalancer(ctx, lbClient, fipClient, region, loadBalancer, subnetID)
 }
 
 func DeleteLoadBalancerWithClient(ctx context.Context, p *Provider, lbClient LoadBalancingInterface, fipClient FloatingIPInterface, loadBalancer *unikornv1.LoadBalancer) error {
@@ -454,6 +454,9 @@ var IdleTimeoutMillis = idleTimeoutMillis
 
 //nolint:gochecknoglobals
 var BuildLoadBalancerCreateOpts = buildLoadBalancerCreateOpts
+
+//nolint:gochecknoglobals
+var LoadBalancerSizeTag = loadBalancerSizeTag
 
 //nolint:gochecknoglobals
 var BuildListenerCreateOpts = buildListenerCreateOpts

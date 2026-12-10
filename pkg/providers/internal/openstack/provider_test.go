@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"testing"
 
 	"github.com/gophercloud/gophercloud/v2"
@@ -1037,6 +1038,29 @@ func withRequestedVIP(addr string) func(*regionv1.LoadBalancer) {
 	return func(lb *regionv1.LoadBalancer) {
 		lb.Spec.RequestedVIPAddress = &corev1.IPv4Address{IP: net.ParseIP(addr).To4()}
 	}
+}
+
+// withSize sets Spec.Size on a load balancer fixture.
+func withSize(size regionv1.LoadBalancerSize) func(*regionv1.LoadBalancer) {
+	return func(lb *regionv1.LoadBalancer) {
+		lb.Spec.Size = size
+	}
+}
+
+// loadBalancerSizesRegionFixture creates a region that maps every load
+// balancer size to a flavor named for it.
+func loadBalancerSizesRegionFixture() *regionv1.Region {
+	region := regionFixture()
+	region.Spec.Openstack.LoadBalancer = &regionv1.RegionOpenstackLoadBalancerSpec{
+		DefaultSize: regionv1.LoadBalancerSizeSmall,
+		Flavors: regionv1.LoadBalancerFlavors{
+			Small:  "small-flavor",
+			Medium: "medium-flavor",
+			Large:  "large-flavor",
+		},
+	}
+
+	return region
 }
 
 // withPublicIP enables Spec.PublicIP on a load balancer fixture.
@@ -3214,7 +3238,8 @@ func TestReconcileLoadBalancer(t *testing.T) {
 
 		osLB := openstackLoadBalancerFixture(lb)
 
-		expectedOpts := openstack.BuildLoadBalancerCreateOpts(lb, *network.Status.Openstack.SubnetID)
+		expectedOpts, err := openstack.BuildLoadBalancerCreateOpts(regionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.NoError(t, err)
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
 		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(nil, coreerrors.ErrResourceNotFound)
@@ -3223,11 +3248,46 @@ func TestReconcileLoadBalancer(t *testing.T) {
 		client := getClient(t, []client.Object{network})
 		p := openstack.NewTestProvider(client, regionFixture())
 
-		got, err := openstack.ReconcileLoadBalancer(t.Context(), p, lbClient, lb, *network.Status.Openstack.SubnetID)
+		got, err := openstack.ReconcileLoadBalancer(t.Context(), p, lbClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.NoError(t, err)
 		require.Equal(t, osLB.ID, got.ID)
 		require.NotNil(t, lb.Status.VIPAddress)
 		require.Equal(t, osLB.VipAddress, lb.Status.VIPAddress.String())
+	})
+
+	t.Run("ItCreatesASizedLoadBalancer", func(t *testing.T) {
+		t.Parallel()
+
+		network := loadBalancerNetworkFixture()
+		lb := loadBalancerFixture(network, withSize(regionv1.LoadBalancerSizeLarge))
+
+		osLB := openstackLoadBalancerFixture(lb)
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(nil, coreerrors.ErrResourceNotFound)
+		lbClient.EXPECT().CreateLoadBalancer(t.Context(), gomock.Cond(func(opts loadbalancers.CreateOpts) bool {
+			return opts.FlavorID == "large-flavor" && slices.Equal(opts.Tags, []string{"size=large"})
+		})).Return(osLB, nil)
+
+		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
+
+		_, err := openstack.ReconcileLoadBalancer(t.Context(), p, lbClient, loadBalancerSizesRegionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.NoError(t, err)
+	})
+
+	t.Run("ItCannotCreateASizeTheRegionDoesNotConfigure", func(t *testing.T) {
+		t.Parallel()
+
+		network := loadBalancerNetworkFixture()
+		lb := loadBalancerFixture(network, withSize(regionv1.LoadBalancerSizeSmall))
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(nil, coreerrors.ErrResourceNotFound)
+
+		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
+
+		_, err := openstack.ReconcileLoadBalancer(t.Context(), p, lbClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.ErrorIs(t, err, coreerrors.ErrConsistency)
 	})
 
 	t.Run("ItIsAlreadyCorrect", func(t *testing.T) {
@@ -3244,7 +3304,7 @@ func TestReconcileLoadBalancer(t *testing.T) {
 		client := getClient(t, []client.Object{network})
 		p := openstack.NewTestProvider(client, regionFixture())
 
-		got, err := openstack.ReconcileLoadBalancer(t.Context(), p, lbClient, lb, *network.Status.Openstack.SubnetID)
+		got, err := openstack.ReconcileLoadBalancer(t.Context(), p, lbClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.NoError(t, err)
 		require.Equal(t, osLB.ID, got.ID)
 		require.Equal(t, "ACTIVE", got.ProvisioningStatus)
@@ -3266,7 +3326,7 @@ func TestReconcileLoadBalancer(t *testing.T) {
 		client := getClient(t, []client.Object{network})
 		p := openstack.NewTestProvider(client, regionFixture())
 
-		got, err := openstack.ReconcileLoadBalancer(t.Context(), p, lbClient, lb, *network.Status.Openstack.SubnetID)
+		got, err := openstack.ReconcileLoadBalancer(t.Context(), p, lbClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.NoError(t, err)
 		require.Equal(t, "PENDING_UPDATE", got.ProvisioningStatus)
 		require.NotNil(t, lb.Status.VIPAddress)
@@ -3287,7 +3347,7 @@ func TestReconcileLoadBalancer(t *testing.T) {
 		client := getClient(t, []client.Object{network})
 		p := openstack.NewTestProvider(client, regionFixture())
 
-		_, err := openstack.ReconcileLoadBalancer(t.Context(), p, lbClient, lb, *network.Status.Openstack.SubnetID)
+		_, err := openstack.ReconcileLoadBalancer(t.Context(), p, lbClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, coreerrors.ErrConsistency)
 		require.NotNil(t, lb.Status.VIPAddress)
 		require.Equal(t, "10.0.0.7", lb.Status.VIPAddress.String())
@@ -3303,11 +3363,14 @@ func TestBuildLoadBalancerCreateOpts(t *testing.T) {
 		network := loadBalancerNetworkFixture()
 		lb := loadBalancerFixture(network)
 
-		opts := openstack.BuildLoadBalancerCreateOpts(lb, *network.Status.Openstack.SubnetID)
+		opts, err := openstack.BuildLoadBalancerCreateOpts(regionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.NoError(t, err)
 
 		require.Equal(t, openstack.LoadBalancerName(lb), opts.Name)
 		require.Equal(t, *network.Status.Openstack.SubnetID, opts.VipSubnetID)
 		require.Empty(t, opts.VipAddress)
+		require.Empty(t, opts.FlavorID)
+		require.Empty(t, opts.Tags)
 		require.Len(t, opts.Listeners, 1)
 
 		listener := opts.Listeners[0]
@@ -3330,13 +3393,38 @@ func TestBuildLoadBalancerCreateOpts(t *testing.T) {
 		require.Nil(t, listener.DefaultPool.Monitor)
 	})
 
+	t.Run("WithSize", func(t *testing.T) {
+		t.Parallel()
+
+		network := loadBalancerNetworkFixture()
+		lb := loadBalancerFixture(network, withSize(regionv1.LoadBalancerSizeMedium))
+
+		opts, err := openstack.BuildLoadBalancerCreateOpts(loadBalancerSizesRegionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.NoError(t, err)
+		require.Equal(t, "medium-flavor", opts.FlavorID)
+		require.Equal(t, []string{"size=medium"}, opts.Tags)
+	})
+
+	// Only reachable if the region's sizes were removed after the load
+	// balancer was given one.
+	t.Run("WithSizeTheRegionDoesNotConfigure", func(t *testing.T) {
+		t.Parallel()
+
+		network := loadBalancerNetworkFixture()
+		lb := loadBalancerFixture(network, withSize(regionv1.LoadBalancerSizeSmall))
+
+		_, err := openstack.BuildLoadBalancerCreateOpts(regionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.ErrorIs(t, err, coreerrors.ErrConsistency)
+	})
+
 	t.Run("WithRequestedVIP", func(t *testing.T) {
 		t.Parallel()
 
 		network := loadBalancerNetworkFixture()
 		lb := loadBalancerFixture(network, withRequestedVIP("10.0.0.42"))
 
-		opts := openstack.BuildLoadBalancerCreateOpts(lb, *network.Status.Openstack.SubnetID)
+		opts, err := openstack.BuildLoadBalancerCreateOpts(regionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.NoError(t, err)
 		require.Equal(t, "10.0.0.42", opts.VipAddress)
 	})
 
@@ -3352,7 +3440,8 @@ func TestBuildLoadBalancerCreateOpts(t *testing.T) {
 			),
 		}
 
-		opts := openstack.BuildLoadBalancerCreateOpts(lb, *network.Status.Openstack.SubnetID)
+		opts, err := openstack.BuildLoadBalancerCreateOpts(regionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.NoError(t, err)
 		require.Len(t, opts.Listeners, 1)
 		require.Equal(t, pools.ProtocolPROXYV2, opts.Listeners[0].DefaultPool.Protocol)
 	})
@@ -3369,7 +3458,8 @@ func TestBuildLoadBalancerCreateOpts(t *testing.T) {
 			),
 		}
 
-		opts := openstack.BuildLoadBalancerCreateOpts(lb, *network.Status.Openstack.SubnetID)
+		opts, err := openstack.BuildLoadBalancerCreateOpts(regionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.NoError(t, err)
 		require.NotNil(t, opts.Listeners[0].DefaultPool.Monitor)
 
 		monitorOpts, ok := opts.Listeners[0].DefaultPool.Monitor.(monitors.CreateOpts)
@@ -3393,7 +3483,8 @@ func TestBuildLoadBalancerCreateOpts(t *testing.T) {
 			),
 		}
 
-		opts := openstack.BuildLoadBalancerCreateOpts(lb, *network.Status.Openstack.SubnetID)
+		opts, err := openstack.BuildLoadBalancerCreateOpts(regionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.NoError(t, err)
 		require.Equal(t, ptr.To(60000), opts.Listeners[0].TimeoutClientData)
 		require.Equal(t, ptr.To(60000), opts.Listeners[0].TimeoutMemberData)
 	})
@@ -3412,7 +3503,8 @@ func TestBuildLoadBalancerCreateOpts(t *testing.T) {
 			),
 		}
 
-		opts := openstack.BuildLoadBalancerCreateOpts(lb, *network.Status.Openstack.SubnetID)
+		opts, err := openstack.BuildLoadBalancerCreateOpts(regionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.NoError(t, err)
 		require.Len(t, opts.Listeners, 2)
 		require.Equal(t, listeners.ProtocolTCP, opts.Listeners[0].Protocol)
 		require.Equal(t, listeners.ProtocolUDP, opts.Listeners[1].Protocol)
@@ -3430,7 +3522,8 @@ func TestBuildLoadBalancerCreateOpts(t *testing.T) {
 			),
 		}
 
-		opts := openstack.BuildLoadBalancerCreateOpts(lb, *network.Status.Openstack.SubnetID)
+		opts, err := openstack.BuildLoadBalancerCreateOpts(regionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.NoError(t, err)
 		require.Len(t, opts.Listeners, 1)
 		require.Nil(t, opts.Listeners[0].TimeoutClientData)
 		require.Nil(t, opts.Listeners[0].TimeoutMemberData)
@@ -4223,7 +4316,7 @@ func TestCreateLoadBalancer(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, nil, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, nil, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, coreerrors.ErrConsistency)
 	})
 
@@ -4240,7 +4333,7 @@ func TestCreateLoadBalancer(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, nil, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, nil, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, coreerrors.ErrConsistency)
 	})
 
@@ -4257,7 +4350,7 @@ func TestCreateLoadBalancer(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, nil, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, nil, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, provisioners.ErrYield)
 	})
 
@@ -4274,7 +4367,7 @@ func TestCreateLoadBalancer(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, nil, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, nil, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, coreerrors.ErrConsistency)
 	})
 
@@ -4306,7 +4399,7 @@ func TestCreateLoadBalancer(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.NoError(t, err)
 	})
 
@@ -4340,7 +4433,7 @@ func TestCreateLoadBalancer(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, provisioners.ErrYield)
 	})
 
@@ -4368,7 +4461,7 @@ func TestCreateLoadBalancer(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, provisioners.ErrYield)
 	})
 
@@ -4405,7 +4498,7 @@ func TestCreateLoadBalancer(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, provisioners.ErrYield)
 	})
 
@@ -4441,7 +4534,7 @@ func TestCreateLoadBalancer(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, provisioners.ErrYield)
 	})
 
@@ -4473,7 +4566,7 @@ func TestCreateLoadBalancer(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, provisioners.ErrYield)
 	})
 
@@ -4504,7 +4597,7 @@ func TestCreateLoadBalancer(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.NoError(t, err)
 	})
 
@@ -4539,7 +4632,7 @@ func TestCreateLoadBalancer(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.NoError(t, err)
 		require.NotNil(t, lb.Status.PublicIP)
 		require.Equal(t, openstackFloatingIP.FloatingIP, lb.Status.PublicIP.String())
@@ -4558,7 +4651,7 @@ func TestCreateLoadBalancer(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, nil, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, nil, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, coreerrors.ErrConsistency)
 	})
 }
@@ -4662,7 +4755,7 @@ func TestCreateLoadBalancerMemberHealth(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		require.NoError(t, openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID))
+		require.NoError(t, openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID))
 
 		expected := []regionv1.LoadBalancerListenerStatus{
 			{
@@ -4701,7 +4794,7 @@ func TestCreateLoadBalancerMemberHealth(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		require.NoError(t, openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID))
+		require.NoError(t, openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID))
 		require.Equal(t, []regionv1.LoadBalancerMemberStatus{
 			memberStatus("10.0.0.5", 8080, regionv1.LoadBalancerMemberOperatingStatusNoMonitor),
 		}, lb.Status.Listeners[0].Members)
@@ -4728,7 +4821,7 @@ func TestCreateLoadBalancerMemberHealth(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		require.NoError(t, openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID))
+		require.NoError(t, openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID))
 		require.Equal(t, []regionv1.LoadBalancerMemberStatus{
 			memberStatus("10.0.0.5", 8080, regionv1.LoadBalancerMemberOperatingStatusDraining),
 			memberStatus("10.0.0.5", 8081, regionv1.LoadBalancerMemberOperatingStatusOffline),
@@ -4756,7 +4849,7 @@ func TestCreateLoadBalancerMemberHealth(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		require.NoError(t, openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID))
+		require.NoError(t, openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID))
 		require.Equal(t, []regionv1.LoadBalancerMemberStatus{
 			memberStatus("10.0.0.6", 8080, regionv1.LoadBalancerMemberOperatingStatusOnline),
 		}, lb.Status.Listeners[0].Members)
@@ -4798,7 +4891,7 @@ func TestCreateLoadBalancerMemberHealth(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, provisioners.ErrYield)
 		require.Equal(t, previous, lb.Status.Listeners)
 	})
@@ -4821,7 +4914,7 @@ func TestCreateLoadBalancerMemberHealth(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, errOctaviaUnavailable)
 		require.Equal(t, previous, lb.Status.Listeners)
 	})

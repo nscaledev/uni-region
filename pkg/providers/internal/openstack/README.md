@@ -1180,6 +1180,15 @@ handler keeps existing listener protocol and port immutable, and it blocks
 derived Octavia pool protocol, which Octavia does not allow to be updated in
 place.
 
+A load balancer with a size is created with the Octavia flavor its region
+maps the size to, from `spec.openstack.loadBalancer.flavors`, and with the tag
+`size={size}`. The tag records the size the load balancer was built at:
+Octavia reports only the flavor, and an operator may remap a size to another
+flavor without rebuilding what already exists. A load balancer without a size
+is created with neither, so Octavia uses its default flavor. A size the region
+no longer maps is a consistency error at create, reachable only if the
+region's configuration was removed after the load balancer was given a size.
+
 There are a few Octavia-specific constraints worth preserving:
 
 - UDP listeners do not support idle timeouts or Proxy Protocol v2.

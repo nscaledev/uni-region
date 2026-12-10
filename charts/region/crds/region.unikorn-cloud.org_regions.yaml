@@ -526,6 +526,49 @@ spec:
                             type: string
                         type: object
                     type: object
+                  loadBalancer:
+                    description: |-
+                      LoadBalancer is configuration for the load balancer service. Without
+                      it the region offers no load balancer sizes, and load balancers use
+                      the provider's default flavor.
+                    properties:
+                      defaultSize:
+                        default: small
+                        description: |-
+                          DefaultSize is the size given to a new load balancer that requests
+                          none.
+                        enum:
+                        - small
+                        - medium
+                        - large
+                        type: string
+                      flavors:
+                        description: Flavors maps every load balancer size to an Octavia
+                          flavor.
+                        properties:
+                          large:
+                            description: Large is the Octavia flavor ID for large
+                              load balancers.
+                            minLength: 1
+                            type: string
+                          medium:
+                            description: Medium is the Octavia flavor ID for medium
+                              load balancers.
+                            minLength: 1
+                            type: string
+                          small:
+                            description: Small is the Octavia flavor ID for small
+                              load balancers.
+                            minLength: 1
+                            type: string
+                        required:
+                        - large
+                        - medium
+                        - small
+                        type: object
+                    required:
+                    - flavors
+                    type: object
                   network:
                     description: Network is configuration for the network service.
                     properties:
