@@ -175,7 +175,8 @@ packages are the concrete provider implementations.
   - OpenStack image caching exists because raw image API behaviour is too slow
     and awkward to expose directly. Each API replica has its own cache, so only
     listing uses it; `GetImage` and `DeleteImage` read the one image from Glance,
-    and so see writes made through any replica
+    and so see writes made through any replica. `DeleteImage` reads once, for
+    ownership and snapshot routing together
   - VLAN allocation exists because provider-network segmentation IDs are not
     allocated for us
 - The provider layer is also where substrate quirks are normalized or fenced

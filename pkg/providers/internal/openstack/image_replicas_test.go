@@ -234,12 +234,25 @@ const customImageURI = "https://images.example.com/custom.raw"
 
 // TestImageWritesVisibleAcrossReplicas pins that an image created through one
 // API replica can be read and deleted through another, and that the deletion
-// is seen by the first, each before any image cache refresh.
+// is seen by the first, each before any image cache refresh. It also pins the
+// Glance request budget: listing makes no request once the cache is warm, a
+// get makes one read, and a delete makes one read and one delete.
 func TestImageWritesVisibleAcrossReplicas(t *testing.T) {
 	t.Parallel()
 
-	_, replicas := newReplicas(t, 2)
+	glance, replicas := newReplicas(t, 2)
 	replicaA, replicaB := replicas[0], replicas[1]
+
+	// Warmup lists once per replica; listing afterwards is served by the cache.
+	require.Equal(t, map[string]int{"GET /images": 2}, glance.requestCounts())
+
+	query, err := replicaA.QueryImages()
+	require.NoError(t, err)
+
+	before := glance.requestCounts()
+	_, err = query.List(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, glance.requestsSince(before))
 
 	organizationID := identityids.MustParseOrganizationID("d47ac10b-58cc-4372-a567-0e02b2c3d479")
 
@@ -249,11 +262,18 @@ func TestImageWritesVisibleAcrossReplicas(t *testing.T) {
 	imageID, err := regionids.ParseImageID(created.ID)
 	require.NoError(t, err)
 
+	imagePath := "/images/" + created.ID
+
+	before = glance.requestCounts()
 	got, err := replicaB.GetImage(t.Context(), organizationID, imageID)
 	require.NoError(t, err)
 	require.Equal(t, created.ID, got.ID)
+	require.Equal(t, map[string]int{"GET " + imagePath: 1}, glance.requestsSince(before))
 
-	require.NoError(t, replicaB.DeleteImage(t.Context(), organizationID, imageID))
+	before = glance.requestCounts()
+	err = replicaB.DeleteImage(t.Context(), organizationID, imageID)
+	require.NoError(t, err)
+	require.Equal(t, map[string]int{"GET " + imagePath: 1, "DELETE " + imagePath: 1}, glance.requestsSince(before))
 
 	_, err = replicaA.GetImage(t.Context(), organizationID, imageID)
 	require.ErrorIs(t, err, coreerrors.ErrResourceNotFound)
