@@ -83,7 +83,9 @@ type SecurityGroupInterface interface {
 
 type FloatingIPInterface interface {
 	GetFloatingIP(ctx context.Context, portID string) (*floatingips.FloatingIP, error)
-	CreateFloatingIP(ctx context.Context, portID string) (*floatingips.FloatingIP, error)
+	ListFloatingIPsByDescription(ctx context.Context, description string) ([]floatingips.FloatingIP, error)
+	CreateFloatingIP(ctx context.Context, portID, description string) (*floatingips.FloatingIP, error)
+	UpdateFloatingIP(ctx context.Context, id, portID, description string) (*floatingips.FloatingIP, error)
 	DeleteFloatingIP(ctx context.Context, id string) error
 }
 

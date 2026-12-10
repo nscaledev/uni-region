@@ -1144,6 +1144,7 @@ The provider reconciles the full topology:
 Cloud-side lookup uses deterministic names:
 
 - load balancer: `lb-{loadBalancer}`
+- floating IP description: `lb-{loadBalancer}`
 - listener: `lb-{loadBalancer}-{listener}-listener`
 - pool: `lb-{loadBalancer}-{listener}-pool`
 - health monitor: `lb-{loadBalancer}-{listener}-monitor`
@@ -1185,8 +1186,18 @@ There are a few Octavia-specific constraints worth preserving:
 - UDP health checks use Octavia's UDP connect monitor type.
 - TCP pools use Octavia `PROXYV2` only when `proxyProtocolV2` is enabled; the
   load-balancer client pins microversion `2.22` so that protocol is available.
-- Floating IP cleanup runs before cascade-deleting the load balancer because the
-  cascade removes the VIP port that otherwise anchors the floating IP lookup.
+- The floating IP is found by its description, not through the VIP port: the
+  port belongs to Octavia and goes with its load balancer, so a floating IP
+  found only through it could not be moved to another load balancer and would
+  leak if the load balancer disappeared first. A floating IP created before
+  descriptions were set has none, so when the description finds nothing the
+  VIP port is searched as well, and a floating IP found that way is given the
+  description. A floating IP on the wrong port is moved to the VIP port in one
+  Neutron update. More than one floating IP with the description is a
+  consistency error while provisioning; deletion removes all of them.
+- Floating IP cleanup runs before cascade-deleting the load balancer, and runs
+  whether or not the load balancer still exists, because the cascade removes
+  the VIP port that a legacy floating IP is found by.
 
 The load-balancer controller polls, so convergence and drift repair rerun every
 poll, not only on a spec change. A failed floating-IP lookup keeps the last

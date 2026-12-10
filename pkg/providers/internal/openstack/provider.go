@@ -44,6 +44,7 @@ import (
 	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/loadbalancers"
 	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/monitors"
 	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/pools"
+	"github.com/gophercloud/gophercloud/v2/openstack/networking/v2/extensions/layer3/floatingips"
 	"github.com/gophercloud/gophercloud/v2/openstack/networking/v2/extensions/layer3/routers"
 	"github.com/gophercloud/gophercloud/v2/openstack/networking/v2/extensions/security/groups"
 	"github.com/gophercloud/gophercloud/v2/openstack/networking/v2/extensions/security/rules"
@@ -2959,7 +2960,7 @@ func (p *Provider) reconcileFloatingIP(ctx context.Context, client FloatingIPInt
 
 	log.V(1).Info("creating floating ip")
 
-	floatingip, err = client.CreateFloatingIP(ctx, port.ID)
+	floatingip, err = client.CreateFloatingIP(ctx, port.ID, "")
 	if err != nil {
 		return err
 	}
@@ -2969,62 +2970,115 @@ func (p *Provider) reconcileFloatingIP(ctx context.Context, client FloatingIPInt
 	return nil
 }
 
-// reconcileLoadBalancerFloatingIP converges the floating IP attached to the
-// Octavia VIP port to match loadBalancer.Spec.PublicIP. The VIP port is
-// owned by Octavia, not a Neutron port we created ourselves. A failed lookup
-// keeps the last observed public IP, since it says nothing about the address.
+// loadBalancerFloatingIPs finds the load balancer's floating IPs by their
+// description, else on the given VIP ports: a floating IP created before it
+// was described has only its port to find it by.
+func loadBalancerFloatingIPs(ctx context.Context, client FloatingIPInterface, loadBalancer *unikornv1.LoadBalancer, vipPortIDs []string) ([]floatingips.FloatingIP, error) {
+	result, err := client.ListFloatingIPsByDescription(ctx, loadBalancerName(loadBalancer))
+	if err != nil || len(result) != 0 {
+		return result, err
+	}
+
+	for _, portID := range vipPortIDs {
+		floatingip, err := client.GetFloatingIP(ctx, portID)
+		if err != nil {
+			if errors.Is(err, coreerrors.ErrResourceNotFound) {
+				continue
+			}
+
+			return nil, err
+		}
+
+		result = append(result, *floatingip)
+	}
+
+	return result, nil
+}
+
+// reconcileLoadBalancerFloatingIP converges the load balancer's floating IP
+// onto the VIP port to match loadBalancer.Spec.PublicIP. The VIP port is
+// owned by Octavia, so the floating IP carries the load balancer's name as
+// its description to be found without it. A failed lookup keeps the last
+// observed public IP, since it says nothing about the address.
 func (p *Provider) reconcileLoadBalancerFloatingIP(ctx context.Context, client FloatingIPInterface, loadBalancer *unikornv1.LoadBalancer, vipPortID string) error {
 	log := log.FromContext(ctx)
 
-	enabled := loadBalancer.Spec.PublicIP
-
-	floatingip, err := client.GetFloatingIP(ctx, vipPortID)
-	if err != nil && !errors.Is(err, coreerrors.ErrResourceNotFound) {
-		return err
-	}
-
-	loadBalancer.Status.PublicIP = nil
-
-	if err == nil {
-		if enabled {
-			log.V(1).Info("floating ip already exists")
-
-			addr, err := parseIPv4Address(floatingip.FloatingIP)
-			if err != nil {
-				return fmt.Errorf("load balancer %s public IP: %w", loadBalancer.Name, err)
-			}
-
-			loadBalancer.Status.PublicIP = addr
-
-			return nil
-		}
-
-		log.V(1).Info("deleting floating ip")
-
-		if err := client.DeleteFloatingIP(ctx, floatingip.ID); err != nil {
-			return err
-		}
-
-		return nil
-	}
-
-	if !enabled {
-		return nil
-	}
-
-	log.V(1).Info("creating floating ip")
-
-	floatingip, err = client.CreateFloatingIP(ctx, vipPortID)
+	found, err := loadBalancerFloatingIPs(ctx, client, loadBalancer, []string{vipPortID})
 	if err != nil {
 		return err
 	}
 
+	if len(found) > 1 {
+		return fmt.Errorf("%w: found more than one floating IP for load balancer %s", coreerrors.ErrConsistency, loadBalancer.Name)
+	}
+
+	loadBalancer.Status.PublicIP = nil
+
+	description := loadBalancerName(loadBalancer)
+
+	if len(found) == 0 {
+		if !loadBalancer.Spec.PublicIP {
+			return nil
+		}
+
+		log.V(1).Info("creating floating ip")
+
+		floatingip, err := client.CreateFloatingIP(ctx, vipPortID, description)
+		if err != nil {
+			return err
+		}
+
+		return setLoadBalancerPublicIP(loadBalancer, floatingip)
+	}
+
+	floatingip := &found[0]
+
+	if !loadBalancer.Spec.PublicIP {
+		log.V(1).Info("deleting floating ip")
+
+		return client.DeleteFloatingIP(ctx, floatingip.ID)
+	}
+
+	if floatingip.PortID != vipPortID || floatingip.Description != description {
+		log.Info("updating floating ip", "floatingIPID", floatingip.ID, "fromPortID", floatingip.PortID, "toPortID", vipPortID)
+
+		floatingip, err = client.UpdateFloatingIP(ctx, floatingip.ID, vipPortID, description)
+		if err != nil {
+			return err
+		}
+	}
+
+	return setLoadBalancerPublicIP(loadBalancer, floatingip)
+}
+
+func setLoadBalancerPublicIP(loadBalancer *unikornv1.LoadBalancer, floatingip *floatingips.FloatingIP) error {
 	addr, err := parseIPv4Address(floatingip.FloatingIP)
 	if err != nil {
 		return fmt.Errorf("load balancer %s public IP: %w", loadBalancer.Name, err)
 	}
 
 	loadBalancer.Status.PublicIP = addr
+
+	return nil
+}
+
+// deleteLoadBalancerFloatingIPs deletes every floating IP of the load balancer,
+// treating anything already gone as deleted.
+func deleteLoadBalancerFloatingIPs(ctx context.Context, client FloatingIPInterface, loadBalancer *unikornv1.LoadBalancer, vipPortIDs []string) error {
+	log := log.FromContext(ctx)
+
+	found, err := loadBalancerFloatingIPs(ctx, client, loadBalancer, vipPortIDs)
+	if err != nil {
+		return err
+	}
+
+	for i := range found {
+		log.V(1).Info("deleting floating ip", "floatingIPID", found[i].ID)
+
+		if err := client.DeleteFloatingIP(ctx, found[i].ID); err != nil && !gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
+			return err
+		}
+	}
 
 	return nil
 }
@@ -4916,24 +4970,37 @@ func (p *Provider) DeleteLoadBalancer(ctx context.Context, identity *unikornv1.I
 
 // deleteLoadBalancer drives the delete flow against resolved clients. Split
 // from DeleteLoadBalancer so unit tests can inject mocks without standing up a
-// service principal. Cleanup order: floating IP first (the cascade kills the
-// VIP port, after which the FIP would leak), then cascade-delete the load
-// balancer. Already-absent resources are success.
+// service principal. Cleanup order: floating IPs first, found by description
+// whether or not the load balancer remains, then cascade-delete the load
+// balancer, which removes the VIP port a legacy floating IP is found by.
+// Already-absent resources are success.
 //
 //nolint:cyclop
 func (p *Provider) deleteLoadBalancer(ctx context.Context, lbClient LoadBalancingInterface, fipClient FloatingIPInterface, loadBalancer *unikornv1.LoadBalancer) error {
 	log := log.FromContext(ctx)
 
 	osLB, err := lbClient.GetLoadBalancer(ctx, loadBalancer)
-	if err != nil {
-		if errors.Is(err, coreerrors.ErrResourceNotFound) {
-			loadBalancer.Status.PublicIP = nil
-			loadBalancer.Status.VIPAddress = nil
-
-			return nil
-		}
-
+	if err != nil && !errors.Is(err, coreerrors.ErrResourceNotFound) {
 		return err
+	}
+
+	var vipPortIDs []string
+
+	if osLB != nil && osLB.VipPortID != "" {
+		vipPortIDs = append(vipPortIDs, osLB.VipPortID)
+	}
+
+	if err := deleteLoadBalancerFloatingIPs(ctx, fipClient, loadBalancer, vipPortIDs); err != nil {
+		return err
+	}
+
+	loadBalancer.Status.PublicIP = nil
+
+	// VIPAddress stays until the load balancer is confirmed gone.
+	if osLB == nil {
+		loadBalancer.Status.VIPAddress = nil
+
+		return nil
 	}
 
 	if osLB.ProvisioningStatus == "PENDING_CREATE" ||
@@ -4941,26 +5008,6 @@ func (p *Provider) deleteLoadBalancer(ctx context.Context, lbClient LoadBalancin
 		osLB.ProvisioningStatus == "PENDING_DELETE" {
 		return provisioners.ErrYield
 	}
-
-	// FIP first — cascade kills the VIP port, after which the FIP would leak.
-	if osLB.VipPortID != "" {
-		floatingip, err := fipClient.GetFloatingIP(ctx, osLB.VipPortID)
-		if err != nil && !errors.Is(err, coreerrors.ErrResourceNotFound) {
-			return err
-		}
-
-		if floatingip != nil {
-			log.V(1).Info("deleting floating ip")
-
-			if err := fipClient.DeleteFloatingIP(ctx, floatingip.ID); err != nil && !gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
-				return err
-			}
-		}
-	}
-
-	// PublicIP cleared eagerly: the FIP is gone (deleted above or never existed).
-	// VIPAddress stays until GetLoadBalancer returns NotFound — the LB still exists.
-	loadBalancer.Status.PublicIP = nil
 
 	log.V(1).Info("deleting load balancer")
 
