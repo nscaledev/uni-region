@@ -18,6 +18,7 @@ package openstack_test
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -35,19 +36,27 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
+	"k8s.io/utils/ptr"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // fakeGlance keeps images in memory and serves the parts of the Glance v2 API
-// the image create, get, list and delete paths call.
+// the image create, get, list and delete paths call, counting requests by
+// route so a test can pin how many each provider operation makes.
 type fakeGlance struct {
-	lock   sync.Mutex
-	images map[string]map[string]any
+	http.Handler
+
+	lock     sync.Mutex
+	images   map[string]map[string]any
+	requests map[string]int
 }
 
-func newFakeGlance() http.Handler {
-	g := &fakeGlance{images: map[string]map[string]any{}}
+func newFakeGlance() *fakeGlance {
+	g := &fakeGlance{
+		images:   map[string]map[string]any{},
+		requests: map[string]int{},
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /images", g.list)
@@ -58,7 +67,36 @@ func newFakeGlance() http.Handler {
 	mux.HandleFunc("GET /images/{id}", g.get)
 	mux.HandleFunc("DELETE /images/{id}", g.delete)
 
-	return mux
+	g.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.lock.Lock()
+		g.requests[r.Method+" "+r.URL.Path]++
+		g.lock.Unlock()
+
+		mux.ServeHTTP(w, r)
+	})
+
+	return g
+}
+
+// requestsSince returns the requests, by method and path, made since the
+// given snapshot of requestCounts.
+func (g *fakeGlance) requestsSince(before map[string]int) map[string]int {
+	since := map[string]int{}
+
+	for route, count := range g.requestCounts() {
+		if count -= before[route]; count != 0 {
+			since[route] = count
+		}
+	}
+
+	return since
+}
+
+func (g *fakeGlance) requestCounts() map[string]int {
+	g.lock.Lock()
+	defer g.lock.Unlock()
+
+	return maps.Clone(g.requests)
 }
 
 func (g *fakeGlance) list(w http.ResponseWriter, _ *http.Request) {
@@ -143,11 +181,10 @@ func newReplica(t *testing.T, k8s client.Client, region *unikornv1.Region, secre
 	return p
 }
 
-// TestImageWritesVisibleAcrossReplicas pins that an image created through one
-// API replica can be read and deleted through another, and that the deletion
-// is seen by the first, each before any image cache refresh.
-func TestImageWritesVisibleAcrossReplicas(t *testing.T) {
-	t.Parallel()
+// newReplicas builds n API server replicas, each with its own image cache,
+// against one fake Glance.
+func newReplicas(t *testing.T, n int) (*fakeGlance, []*openstack.Provider) {
+	t.Helper()
 
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "openstack"},
@@ -164,18 +201,24 @@ func TestImageWritesVisibleAcrossReplicas(t *testing.T) {
 
 	k8s := getClient(t, []client.Object{region.DeepCopy(), secret.DeepCopy()})
 
-	glance := httptest.NewServer(newFakeGlance())
-	t.Cleanup(glance.Close)
+	glance := newFakeGlance()
+	glanceServer := httptest.NewServer(glance)
+	t.Cleanup(glanceServer.Close)
 
-	replicaA := newReplica(t, k8s, region, secret, glance.URL)
-	replicaB := newReplica(t, k8s, region, secret, glance.URL)
+	replicas := make([]*openstack.Provider, n)
+	for i := range replicas {
+		replicas[i] = newReplica(t, k8s, region, secret, glanceServer.URL)
+	}
 
-	organizationID := identityids.MustParseOrganizationID("d47ac10b-58cc-4372-a567-0e02b2c3d479")
-	organizationIDString := organizationID.String()
+	return glance, replicas
+}
 
-	request := &types.Image{
+// customImage is an image create request owned by organizationID, or global
+// when that is nil.
+func customImage(organizationID *string) *types.Image {
+	return &types.Image{
 		Name:           "custom",
-		OrganizationID: &organizationIDString,
+		OrganizationID: organizationID,
 		Architecture:   types.X86_64,
 		Virtualization: types.Any,
 		OS: types.ImageOS{
@@ -185,8 +228,22 @@ func TestImageWritesVisibleAcrossReplicas(t *testing.T) {
 			Version: "24.04",
 		},
 	}
+}
 
-	created, err := replicaA.CreateImage(t.Context(), request, "https://images.example.com/custom.raw")
+const customImageURI = "https://images.example.com/custom.raw"
+
+// TestImageWritesVisibleAcrossReplicas pins that an image created through one
+// API replica can be read and deleted through another, and that the deletion
+// is seen by the first, each before any image cache refresh.
+func TestImageWritesVisibleAcrossReplicas(t *testing.T) {
+	t.Parallel()
+
+	_, replicas := newReplicas(t, 2)
+	replicaA, replicaB := replicas[0], replicas[1]
+
+	organizationID := identityids.MustParseOrganizationID("d47ac10b-58cc-4372-a567-0e02b2c3d479")
+
+	created, err := replicaA.CreateImage(t.Context(), customImage(ptr.To(organizationID.String())), customImageURI)
 	require.NoError(t, err)
 
 	imageID, err := regionids.ParseImageID(created.ID)
@@ -196,8 +253,64 @@ func TestImageWritesVisibleAcrossReplicas(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, created.ID, got.ID)
 
-	require.NoError(t, replicaB.DeleteImage(t.Context(), imageID))
+	require.NoError(t, replicaB.DeleteImage(t.Context(), organizationID, imageID))
 
 	_, err = replicaA.GetImage(t.Context(), organizationID, imageID)
 	require.ErrorIs(t, err, coreerrors.ErrResourceNotFound)
+}
+
+// TestDeleteImageRequiresOwnership pins that deleting an image owned by
+// another organization, or by none, fails as not found after its one Glance
+// read and without a Glance DELETE, leaving the image for its owner to delete.
+func TestDeleteImageRequiresOwnership(t *testing.T) {
+	t.Parallel()
+
+	owner := identityids.MustParseOrganizationID("d47ac10b-58cc-4372-a567-0e02b2c3d479")
+	other := identityids.MustParseOrganizationID("e58bd21c-69dd-4483-b678-1f13c3d4e580")
+
+	cases := []struct {
+		name    string
+		ownerID *string
+	}{
+		{name: "owned by another organization", ownerID: ptr.To(owner.String())},
+		{name: "global", ownerID: nil},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			glance, replicas := newReplicas(t, 1)
+			replica := replicas[0]
+
+			created, err := replica.CreateImage(t.Context(), customImage(c.ownerID), customImageURI)
+			require.NoError(t, err)
+
+			imageID, err := regionids.ParseImageID(created.ID)
+			require.NoError(t, err)
+
+			imagePath := "/images/" + created.ID
+
+			before := glance.requestCounts()
+			err = replica.DeleteImage(t.Context(), other, imageID)
+			require.ErrorIs(t, err, coreerrors.ErrResourceNotFound)
+			require.Equal(t, map[string]int{"GET " + imagePath: 1}, glance.requestsSince(before))
+
+			if c.ownerID == nil {
+				// A global image has no owner to delete it; it stays visible.
+				_, err = replica.GetImage(t.Context(), other, imageID)
+				require.NoError(t, err)
+
+				return
+			}
+
+			before = glance.requestCounts()
+			err = replica.DeleteImage(t.Context(), owner, imageID)
+			require.NoError(t, err)
+			require.Equal(t, map[string]int{"GET " + imagePath: 1, "DELETE " + imagePath: 1}, glance.requestsSince(before))
+
+			_, err = replica.GetImage(t.Context(), owner, imageID)
+			require.ErrorIs(t, err, coreerrors.ErrResourceNotFound)
+		})
+	}
 }

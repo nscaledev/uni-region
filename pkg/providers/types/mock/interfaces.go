@@ -203,17 +203,17 @@ func (mr *MockImageWriteMockRecorder) CreateImage(ctx, image, uri any) *gomock.C
 }
 
 // DeleteImage mocks base method.
-func (m *MockImageWrite) DeleteImage(ctx context.Context, imageID ids0.ImageID) error {
+func (m *MockImageWrite) DeleteImage(ctx context.Context, organizationID ids.OrganizationID, imageID ids0.ImageID) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DeleteImage", ctx, imageID)
+	ret := m.ctrl.Call(m, "DeleteImage", ctx, organizationID, imageID)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // DeleteImage indicates an expected call of DeleteImage.
-func (mr *MockImageWriteMockRecorder) DeleteImage(ctx, imageID any) *gomock.Call {
+func (mr *MockImageWriteMockRecorder) DeleteImage(ctx, organizationID, imageID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteImage", reflect.TypeOf((*MockImageWrite)(nil).DeleteImage), ctx, imageID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteImage", reflect.TypeOf((*MockImageWrite)(nil).DeleteImage), ctx, organizationID, imageID)
 }
 
 // MockIdentity is a mock of Identity interface.
@@ -995,17 +995,17 @@ func (mr *MockProviderMockRecorder) DeleteIdentity(ctx, identity any) *gomock.Ca
 }
 
 // DeleteImage mocks base method.
-func (m *MockProvider) DeleteImage(ctx context.Context, imageID ids0.ImageID) error {
+func (m *MockProvider) DeleteImage(ctx context.Context, organizationID ids.OrganizationID, imageID ids0.ImageID) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DeleteImage", ctx, imageID)
+	ret := m.ctrl.Call(m, "DeleteImage", ctx, organizationID, imageID)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // DeleteImage indicates an expected call of DeleteImage.
-func (mr *MockProviderMockRecorder) DeleteImage(ctx, imageID any) *gomock.Call {
+func (mr *MockProviderMockRecorder) DeleteImage(ctx, organizationID, imageID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteImage", reflect.TypeOf((*MockProvider)(nil).DeleteImage), ctx, imageID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteImage", reflect.TypeOf((*MockProvider)(nil).DeleteImage), ctx, organizationID, imageID)
 }
 
 // DeleteLoadBalancer mocks base method.

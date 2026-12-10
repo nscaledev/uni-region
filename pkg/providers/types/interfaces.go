@@ -55,8 +55,11 @@ type ImageRead interface {
 type ImageWrite interface {
 	// CreateImageForUpload creates a new image resource for upload.
 	CreateImage(ctx context.Context, image *Image, uri string) (*Image, error)
-	// DeleteImage deletes an image.
-	DeleteImage(ctx context.Context, imageID regionids.ImageID) error
+	// DeleteImage deletes an image the organization owns. It reads the image
+	// from the image service once, for ownership and routing, and returns a
+	// wrapped coreerrors.ErrResourceNotFound when the image is gone or not
+	// owned by the organization.
+	DeleteImage(ctx context.Context, organizationID identityids.OrganizationID, imageID regionids.ImageID) error
 }
 
 type Identity interface {

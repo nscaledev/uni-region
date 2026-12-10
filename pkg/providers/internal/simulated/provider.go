@@ -300,13 +300,14 @@ func (p *Provider) CreateImage(_ context.Context, image *types.Image, _ string) 
 	return &created, nil
 }
 
-func (p *Provider) DeleteImage(_ context.Context, imageID regionids.ImageID) error {
+func (p *Provider) DeleteImage(_ context.Context, organizationID identityids.OrganizationID, imageID regionids.ImageID) error {
 	p.lock.Lock()
 	defer p.lock.Unlock()
 
 	imageIDString := imageID.String()
 
-	if _, ok := p.customImages[imageIDString]; !ok {
+	image, ok := p.customImages[imageIDString]
+	if !ok || image.OrganizationID == nil || *image.OrganizationID != organizationID.String() {
 		return fmt.Errorf("%w: image %s", coreerrors.ErrResourceNotFound, imageID)
 	}
 

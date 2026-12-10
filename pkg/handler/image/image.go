@@ -223,7 +223,7 @@ func (c *Client) DeleteImage(ctx context.Context, organizationID identityids.Org
 		return errors.HTTPNotFound()
 	}
 
-	if err = provider.DeleteImage(ctx, imageID); err != nil {
+	if err = provider.DeleteImage(ctx, organizationID, imageID); err != nil {
 		// Most deletion APIs ignore not found errors, but our other delete APIs return 404. To maintain consistency, we do the same here.
 		if goerrors.Is(err, coreerrors.ErrResourceNotFound) {
 			return errors.HTTPNotFound().WithError(err)

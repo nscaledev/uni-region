@@ -1047,14 +1047,15 @@ func (p *Provider) CreateImage(ctx context.Context, image *types.Image, uri stri
 	return syntheticImage, nil
 }
 
-func (p *Provider) DeleteImage(ctx context.Context, imageID regionids.ImageID) error {
+func (p *Provider) DeleteImage(ctx context.Context, organizationID identityids.OrganizationID, imageID regionids.ImageID) error {
 	if p.imageCache == nil {
 		return fmt.Errorf("%w: image caching is disabled", coreerrors.ErrResourceNotFound)
 	}
 
 	imageIDString := imageID.String()
 
-	// Read from Glance, not the cache, for the same reason as GetImage.
+	// One read from Glance, not the cache, for the same reason as GetImage;
+	// it serves both the ownership check and the snapshot routing below.
 	adminImageService, err := p.openstack.image(ctx)
 	if err != nil {
 		return err
@@ -1062,9 +1063,14 @@ func (p *Provider) DeleteImage(ctx context.Context, imageID regionids.ImageID) e
 
 	region, _ := p.openstack.regionSnapshot()
 
-	image, err := readImage(ctx, adminImageService, openstackDefaultArchitecture(region), imageID)
+	image, err := getImage(ctx, adminImageService, openstackDefaultArchitecture(region), organizationID, imageID)
 	if err != nil {
 		return err
+	}
+
+	// Public images are visible to the organization but not its to delete.
+	if !isOrganizationOwnedImage(image, []string{organizationID.String()}) {
+		return fmt.Errorf("%w: image %s is not owned by organization %s", coreerrors.ErrResourceNotFound, imageID, organizationID)
 	}
 
 	// If we've set the identity ID, then that means it's a snapshot and
