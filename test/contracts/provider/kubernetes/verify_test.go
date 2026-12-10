@@ -383,9 +383,9 @@ func buildCORSOptions() cors.Options {
 
 // buildRouter creates and configures the Chi router with middleware.
 func buildRouter(schema *helpers.Schema, corsOpts *cors.Options) *chi.Mux {
-	opentelemetry := opentelemetry.New(constants.Application, constants.Version)
-	logging := logging.New()
 	routeresolver := routeresolver.New(schema)
+	opentelemetry := opentelemetry.New(constants.Application, constants.Version, routeresolver)
+	logging := logging.New()
 	cors := cors.New(corsOpts)
 
 	router := chi.NewRouter()
