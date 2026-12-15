@@ -62,7 +62,7 @@ func TestCheckServerImageFlavorNoLongerOffered(t *testing.T) {
 			t.Parallel()
 
 			provider := mock.NewMockProvider(gomock.NewController(t))
-			provider.EXPECT().GetImageUncached(gomock.Any(), gomock.Any(), gomock.Any()).Return(image, nil)
+			provider.EXPECT().GetImage(gomock.Any(), gomock.Any(), gomock.Any()).Return(image, nil)
 			provider.EXPECT().Flavors(gomock.Any()).Return(tc.flavors, nil)
 
 			server := &unikornv1.Server{}
@@ -92,7 +92,7 @@ func TestCheckServerImageGone(t *testing.T) {
 	const imageID = "22222222-2222-4222-a222-222222222222"
 
 	provider := mock.NewMockProvider(gomock.NewController(t))
-	provider.EXPECT().GetImageUncached(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, fmt.Errorf("%w: image not valid", coreerrors.ErrResourceNotFound))
+	provider.EXPECT().GetImage(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, fmt.Errorf("%w: image not valid", coreerrors.ErrResourceNotFound))
 
 	server := &unikornv1.Server{}
 	server.Labels = map[string]string{coreconstants.OrganizationLabel: "d47ac10b-58cc-4372-a567-0e02b2c3d479"}
@@ -114,7 +114,7 @@ func TestCheckServerImageFailed(t *testing.T) {
 	t.Parallel()
 
 	provider := mock.NewMockProvider(gomock.NewController(t))
-	provider.EXPECT().GetImageUncached(gomock.Any(), gomock.Any(), gomock.Any()).Return(&types.Image{Status: types.ImageStatusFailed}, nil)
+	provider.EXPECT().GetImage(gomock.Any(), gomock.Any(), gomock.Any()).Return(&types.Image{Status: types.ImageStatusFailed}, nil)
 
 	server := &unikornv1.Server{}
 	server.Labels = map[string]string{coreconstants.OrganizationLabel: "d47ac10b-58cc-4372-a567-0e02b2c3d479"}

@@ -55,7 +55,7 @@ func CheckServerImage(ctx context.Context, provider Provider, server *unikornv1.
 
 	imageID := server.Spec.Image.ID
 
-	image, err := provider.GetImageUncached(ctx, organizationID, imageID)
+	image, err := provider.GetImage(ctx, organizationID, imageID)
 	if err != nil {
 		if errors.Is(err, coreerrors.ErrResourceNotFound) {
 			return provisioners.Terminal(unikornv1core.ConditionReasonDependencyNotFound,

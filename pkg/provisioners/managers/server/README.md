@@ -109,7 +109,7 @@ the server is then not known.
 
 The API accepts an image that is still uploading or converting, so the server
 controller waits for it. `types.CheckServerImage` reads the image straight from
-the image service (`GetImageUncached`; the image cache is off in the controller)
+the image service (`GetImage`, which does not use the image cache)
 and runs last of the create preconditions, the only one that reads the cloud,
 and again before the rebuild submit in the OpenStack provider, because the
 preconditions never run on a booted server. In `Provision` an image verdict that

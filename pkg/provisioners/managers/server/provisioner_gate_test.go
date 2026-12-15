@@ -271,7 +271,7 @@ func TestCheckCreatePreconditionsImageGate(t *testing.T) {
 			t.Parallel()
 
 			provider := providermock.NewMockProvider(gomock.NewController(t))
-			provider.EXPECT().GetImageUncached(gomock.Any(), identityids.MustParseOrganizationID(gateOrganizationID), idstest.MustParseImageID(gateImageID)).
+			provider.EXPECT().GetImage(gomock.Any(), identityids.MustParseOrganizationID(gateOrganizationID), idstest.MustParseImageID(gateImageID)).
 				Return(tc.image, tc.getErr)
 			provider.EXPECT().Flavors(gomock.Any()).Return(flavors, nil).AnyTimes()
 

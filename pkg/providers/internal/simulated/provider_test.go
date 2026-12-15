@@ -26,6 +26,7 @@ import (
 
 	unikornv1core "github.com/unikorn-cloud/core/pkg/apis/unikorn/v1alpha1"
 	unikorncoreclient "github.com/unikorn-cloud/core/pkg/client"
+	coreerrors "github.com/unikorn-cloud/core/pkg/errors"
 	identityids "github.com/unikorn-cloud/identity/pkg/ids"
 	unikornv1 "github.com/unikorn-cloud/region/pkg/apis/unikorn/v1alpha1"
 	"github.com/unikorn-cloud/region/pkg/constants"
@@ -173,11 +174,47 @@ func TestImages(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, created.ID, image.ID)
 
-	err = provider.DeleteImage(t.Context(), idstest.MustParseImageID(created.ID))
+	err = provider.DeleteImage(t.Context(), identityids.MustParseOrganizationID(orgID), idstest.MustParseImageID(created.ID))
 	require.NoError(t, err)
 
 	_, err = provider.GetImage(t.Context(), identityids.MustParseOrganizationID(orgID), idstest.MustParseImageID(created.ID))
 	require.Error(t, err)
+}
+
+// TestDeleteImageRequiresOwnership pins that an image owned by another
+// organization, or by none, is not found to delete and stays in place for its
+// owner to delete.
+func TestDeleteImageRequiresOwnership(t *testing.T) {
+	t.Parallel()
+
+	provider := newProvider(t)
+
+	owner := identityids.MustParseOrganizationID("dddddddd-0000-0000-0000-000000000001")
+	other := identityids.MustParseOrganizationID("dddddddd-0000-0000-0000-000000000002")
+
+	owned, err := provider.CreateImage(t.Context(), &types.Image{Name: "owned", OrganizationID: ptrTo(owner.String())}, "https://example.invalid/image.raw")
+	require.NoError(t, err)
+
+	global, err := provider.CreateImage(t.Context(), &types.Image{Name: "global"}, "https://example.invalid/image.raw")
+	require.NoError(t, err)
+
+	ownedID := idstest.MustParseImageID(owned.ID)
+	globalID := idstest.MustParseImageID(global.ID)
+
+	require.ErrorIs(t, provider.DeleteImage(t.Context(), other, ownedID), coreerrors.ErrResourceNotFound)
+	require.ErrorIs(t, provider.DeleteImage(t.Context(), other, globalID), coreerrors.ErrResourceNotFound)
+	require.ErrorIs(t, provider.DeleteImage(t.Context(), owner, globalID), coreerrors.ErrResourceNotFound)
+
+	_, err = provider.GetImage(t.Context(), owner, ownedID)
+	require.NoError(t, err)
+
+	_, err = provider.GetImage(t.Context(), other, globalID)
+	require.NoError(t, err)
+
+	require.NoError(t, provider.DeleteImage(t.Context(), owner, ownedID))
+
+	_, err = provider.GetImage(t.Context(), owner, ownedID)
+	require.ErrorIs(t, err, coreerrors.ErrResourceNotFound)
 }
 
 func TestIdentityLifecycle(t *testing.T) {

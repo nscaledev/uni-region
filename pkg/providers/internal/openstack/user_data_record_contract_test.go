@@ -220,7 +220,7 @@ func TestUserDataRecordSurvivesStatusWriteFailure(t *testing.T) {
 
 // expectReadyImage lets the server gate's image check pass.
 func expectReadyImage(provider *mocktypes.MockProvider) {
-	provider.EXPECT().GetImageUncached(gomock.Any(), gomock.Any(), gomock.Any()).
+	provider.EXPECT().GetImage(gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(&types.Image{Status: types.ImageStatusReady}, nil).AnyTimes()
 	provider.EXPECT().Flavors(gomock.Any()).Return(types.FlavorList{}, nil).AnyTimes()
 }

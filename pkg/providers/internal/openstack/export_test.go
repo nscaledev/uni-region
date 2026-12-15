@@ -43,6 +43,8 @@ import (
 	"github.com/unikorn-cloud/region/pkg/providers/allocation/vlan"
 	"github.com/unikorn-cloud/region/pkg/providers/types"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -132,9 +134,9 @@ func ReconcileServerImageWithCheck(ctx context.Context, client ServerInterface, 
 	return reconcileServerImage(ctx, client, server, openstackServer, types.UserDataHash(server.Spec.UserData), true, checkImage)
 }
 
-// GetImageUncachedForTest exposes getImageUncached.
-func GetImageUncachedForTest(ctx context.Context, client imageGetter, organizationID identityids.OrganizationID, imageID regionids.ImageID) (*types.Image, error) {
-	return getImageUncached(ctx, client, types.X86_64, organizationID, imageID)
+// GetImageForTest exposes getImage.
+func GetImageForTest(ctx context.Context, client imageGetter, organizationID identityids.OrganizationID, imageID regionids.ImageID) (*types.Image, error) {
+	return getImage(ctx, client, types.X86_64, organizationID, imageID)
 }
 
 //nolint:gochecknoglobals
@@ -244,6 +246,21 @@ func NewTestProvider(client client.Client, region *unikornv1.Region) *Provider {
 		},
 		vlanAllocator: vlan.New(client, region),
 	}
+}
+
+// NewTestProviderWithImageClient builds a provider as the API server does,
+// with a warm image cache, using the given image client. The client objects
+// must hold the region and its service account secret.
+func NewTestProviderWithImageClient(ctx context.Context, client client.Client, region *unikornv1.Region, secret *corev1.Secret, image *ImageClient) (*Provider, error) {
+	p := NewTestProvider(client, region)
+	p.openstack.install(&serviceClientState{region: region, secret: secret, image: image})
+
+	// The refresh period is long so a test sees only what writes put in the cache.
+	if err := p.runImageCache(ctx, time.Hour); err != nil {
+		return nil, err
+	}
+
+	return p, nil
 }
 
 type TestProviderCredentials struct {

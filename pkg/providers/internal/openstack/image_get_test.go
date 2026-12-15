@@ -44,10 +44,10 @@ func (f fakeImageGetter) GetImage(context.Context, string) (*images.Image, error
 	return f.image, f.err
 }
 
-// TestGetImageUncachedMapsGoneToNotFound pins that both Glance's raw 404 and the
+// TestGetImageMapsGoneToNotFound pins that both Glance's raw 404 and the
 // image client's own ErrResourceNotFound mean the image is gone, and that other
 // failures are not mistaken for it.
-func TestGetImageUncachedMapsGoneToNotFound(t *testing.T) {
+func TestGetImageMapsGoneToNotFound(t *testing.T) {
 	t.Parallel()
 
 	organizationID := identityids.MustParseOrganizationID("d47ac10b-58cc-4372-a567-0e02b2c3d479")
@@ -68,16 +68,16 @@ func TestGetImageUncachedMapsGoneToNotFound(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := openstack.GetImageUncachedForTest(t.Context(), fakeImageGetter{err: tc.err}, organizationID, imageID)
+			_, err := openstack.GetImageForTest(t.Context(), fakeImageGetter{err: tc.err}, organizationID, imageID)
 			require.Error(t, err)
 			require.Equal(t, tc.wantNotFound, errors.Is(err, coreerrors.ErrResourceNotFound))
 		})
 	}
 }
 
-// TestGetImageUncachedHidesOtherOrganizationsImage pins that the direct read
+// TestGetImageHidesOtherOrganizationsImage pins that the direct read
 // keeps the cached read's visibility rule: another organization's image is not found.
-func TestGetImageUncachedHidesOtherOrganizationsImage(t *testing.T) {
+func TestGetImageHidesOtherOrganizationsImage(t *testing.T) {
 	t.Parallel()
 
 	organizationID := identityids.MustParseOrganizationID("d47ac10b-58cc-4372-a567-0e02b2c3d479")
@@ -88,6 +88,6 @@ func TestGetImageUncachedHidesOtherOrganizationsImage(t *testing.T) {
 		Properties: map[string]any{"unikorn:organization:id": "a47ac10b-58cc-4372-a567-0e02b2c3d479"},
 	}}
 
-	_, err := openstack.GetImageUncachedForTest(t.Context(), other, organizationID, imageID)
+	_, err := openstack.GetImageForTest(t.Context(), other, organizationID, imageID)
 	require.ErrorIs(t, err, coreerrors.ErrResourceNotFound)
 }
