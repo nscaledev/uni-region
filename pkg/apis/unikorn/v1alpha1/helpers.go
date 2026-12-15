@@ -766,6 +766,38 @@ func (r *Region) VLANSpec() *VLANSpec {
 	return nil
 }
 
+// LoadBalancerFlavorID returns the provider flavor a load balancer size maps
+// to, or false when the region does not configure load balancer sizes.
+func (r *Region) LoadBalancerFlavorID(size LoadBalancerSize) (string, bool) {
+	if r == nil || r.Spec.Openstack == nil || r.Spec.Openstack.LoadBalancer == nil {
+		return "", false
+	}
+
+	flavors := &r.Spec.Openstack.LoadBalancer.Flavors
+
+	switch size {
+	case LoadBalancerSizeSmall:
+		return flavors.Small, true
+	case LoadBalancerSizeMedium:
+		return flavors.Medium, true
+	case LoadBalancerSizeLarge:
+		return flavors.Large, true
+	}
+
+	return "", false
+}
+
+// DefaultLoadBalancerSize returns the size given to a new load balancer that
+// requests none, or empty when the region does not configure load balancer
+// sizes.
+func (r *Region) DefaultLoadBalancerSize() LoadBalancerSize {
+	if r == nil || r.Spec.Openstack == nil || r.Spec.Openstack.LoadBalancer == nil {
+		return ""
+	}
+
+	return r.Spec.Openstack.LoadBalancer.DefaultSize
+}
+
 // SetDeletionHeldCondition marks the provider delete as held, or released once
 // it has been sent.
 func (c *Server) SetDeletionHeldCondition(held bool, reason DeletionHeldConditionReason, message string) {

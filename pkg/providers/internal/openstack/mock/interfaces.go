@@ -453,18 +453,18 @@ func (m *MockFloatingIPInterface) EXPECT() *MockFloatingIPInterfaceMockRecorder 
 }
 
 // CreateFloatingIP mocks base method.
-func (m *MockFloatingIPInterface) CreateFloatingIP(ctx context.Context, portID string) (*floatingips.FloatingIP, error) {
+func (m *MockFloatingIPInterface) CreateFloatingIP(ctx context.Context, portID, description string) (*floatingips.FloatingIP, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "CreateFloatingIP", ctx, portID)
+	ret := m.ctrl.Call(m, "CreateFloatingIP", ctx, portID, description)
 	ret0, _ := ret[0].(*floatingips.FloatingIP)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // CreateFloatingIP indicates an expected call of CreateFloatingIP.
-func (mr *MockFloatingIPInterfaceMockRecorder) CreateFloatingIP(ctx, portID any) *gomock.Call {
+func (mr *MockFloatingIPInterfaceMockRecorder) CreateFloatingIP(ctx, portID, description any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateFloatingIP", reflect.TypeOf((*MockFloatingIPInterface)(nil).CreateFloatingIP), ctx, portID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateFloatingIP", reflect.TypeOf((*MockFloatingIPInterface)(nil).CreateFloatingIP), ctx, portID, description)
 }
 
 // DeleteFloatingIP mocks base method.
@@ -494,6 +494,36 @@ func (m *MockFloatingIPInterface) GetFloatingIP(ctx context.Context, portID stri
 func (mr *MockFloatingIPInterfaceMockRecorder) GetFloatingIP(ctx, portID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetFloatingIP", reflect.TypeOf((*MockFloatingIPInterface)(nil).GetFloatingIP), ctx, portID)
+}
+
+// ListFloatingIPsByDescription mocks base method.
+func (m *MockFloatingIPInterface) ListFloatingIPsByDescription(ctx context.Context, description string) ([]floatingips.FloatingIP, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListFloatingIPsByDescription", ctx, description)
+	ret0, _ := ret[0].([]floatingips.FloatingIP)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListFloatingIPsByDescription indicates an expected call of ListFloatingIPsByDescription.
+func (mr *MockFloatingIPInterfaceMockRecorder) ListFloatingIPsByDescription(ctx, description any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListFloatingIPsByDescription", reflect.TypeOf((*MockFloatingIPInterface)(nil).ListFloatingIPsByDescription), ctx, description)
+}
+
+// UpdateFloatingIP mocks base method.
+func (m *MockFloatingIPInterface) UpdateFloatingIP(ctx context.Context, id, portID, description string) (*floatingips.FloatingIP, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateFloatingIP", ctx, id, portID, description)
+	ret0, _ := ret[0].(*floatingips.FloatingIP)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UpdateFloatingIP indicates an expected call of UpdateFloatingIP.
+func (mr *MockFloatingIPInterfaceMockRecorder) UpdateFloatingIP(ctx, id, portID, description any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateFloatingIP", reflect.TypeOf((*MockFloatingIPInterface)(nil).UpdateFloatingIP), ctx, id, portID, description)
 }
 
 // MockPortInterface is a mock of PortInterface interface.
@@ -646,18 +676,18 @@ func (mr *MockNetworkingInterfaceMockRecorder) AddRouterInterface(ctx, routerID,
 }
 
 // CreateFloatingIP mocks base method.
-func (m *MockNetworkingInterface) CreateFloatingIP(ctx context.Context, portID string) (*floatingips.FloatingIP, error) {
+func (m *MockNetworkingInterface) CreateFloatingIP(ctx context.Context, portID, description string) (*floatingips.FloatingIP, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "CreateFloatingIP", ctx, portID)
+	ret := m.ctrl.Call(m, "CreateFloatingIP", ctx, portID, description)
 	ret0, _ := ret[0].(*floatingips.FloatingIP)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // CreateFloatingIP indicates an expected call of CreateFloatingIP.
-func (mr *MockNetworkingInterfaceMockRecorder) CreateFloatingIP(ctx, portID any) *gomock.Call {
+func (mr *MockNetworkingInterfaceMockRecorder) CreateFloatingIP(ctx, portID, description any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateFloatingIP", reflect.TypeOf((*MockNetworkingInterface)(nil).CreateFloatingIP), ctx, portID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateFloatingIP", reflect.TypeOf((*MockNetworkingInterface)(nil).CreateFloatingIP), ctx, portID, description)
 }
 
 // CreateNetwork mocks base method.
@@ -953,6 +983,21 @@ func (mr *MockNetworkingInterfaceMockRecorder) GetSubnet(ctx, network any) *gomo
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetSubnet", reflect.TypeOf((*MockNetworkingInterface)(nil).GetSubnet), ctx, network)
 }
 
+// ListFloatingIPsByDescription mocks base method.
+func (m *MockNetworkingInterface) ListFloatingIPsByDescription(ctx context.Context, description string) ([]floatingips.FloatingIP, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListFloatingIPsByDescription", ctx, description)
+	ret0, _ := ret[0].([]floatingips.FloatingIP)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListFloatingIPsByDescription indicates an expected call of ListFloatingIPsByDescription.
+func (mr *MockNetworkingInterfaceMockRecorder) ListFloatingIPsByDescription(ctx, description any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListFloatingIPsByDescription", reflect.TypeOf((*MockNetworkingInterface)(nil).ListFloatingIPsByDescription), ctx, description)
+}
+
 // ListRouterPorts mocks base method.
 func (m *MockNetworkingInterface) ListRouterPorts(ctx context.Context, routerID string) ([]ports.Port, error) {
 	m.ctrl.T.Helper()
@@ -1010,6 +1055,21 @@ func (m *MockNetworkingInterface) RemoveRouterInterface(ctx context.Context, rou
 func (mr *MockNetworkingInterfaceMockRecorder) RemoveRouterInterface(ctx, routerID, subnetID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RemoveRouterInterface", reflect.TypeOf((*MockNetworkingInterface)(nil).RemoveRouterInterface), ctx, routerID, subnetID)
+}
+
+// UpdateFloatingIP mocks base method.
+func (m *MockNetworkingInterface) UpdateFloatingIP(ctx context.Context, id, portID, description string) (*floatingips.FloatingIP, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateFloatingIP", ctx, id, portID, description)
+	ret0, _ := ret[0].(*floatingips.FloatingIP)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UpdateFloatingIP indicates an expected call of UpdateFloatingIP.
+func (mr *MockNetworkingInterfaceMockRecorder) UpdateFloatingIP(ctx, id, portID, description any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateFloatingIP", reflect.TypeOf((*MockNetworkingInterface)(nil).UpdateFloatingIP), ctx, id, portID, description)
 }
 
 // UpdatePort mocks base method.
@@ -1094,19 +1154,19 @@ func (mr *MockLoadBalancerInterfaceMockRecorder) DeleteLoadBalancer(ctx, id, cas
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteLoadBalancer", reflect.TypeOf((*MockLoadBalancerInterface)(nil).DeleteLoadBalancer), ctx, id, cascade)
 }
 
-// GetLoadBalancer mocks base method.
-func (m *MockLoadBalancerInterface) GetLoadBalancer(ctx context.Context, loadBalancer *v1alpha1.LoadBalancer) (*loadbalancers.LoadBalancer, error) {
+// GetLoadBalancers mocks base method.
+func (m *MockLoadBalancerInterface) GetLoadBalancers(ctx context.Context, loadBalancer *v1alpha1.LoadBalancer) ([]loadbalancers.LoadBalancer, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetLoadBalancer", ctx, loadBalancer)
-	ret0, _ := ret[0].(*loadbalancers.LoadBalancer)
+	ret := m.ctrl.Call(m, "GetLoadBalancers", ctx, loadBalancer)
+	ret0, _ := ret[0].([]loadbalancers.LoadBalancer)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// GetLoadBalancer indicates an expected call of GetLoadBalancer.
-func (mr *MockLoadBalancerInterfaceMockRecorder) GetLoadBalancer(ctx, loadBalancer any) *gomock.Call {
+// GetLoadBalancers indicates an expected call of GetLoadBalancers.
+func (mr *MockLoadBalancerInterfaceMockRecorder) GetLoadBalancers(ctx, loadBalancer any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetLoadBalancer", reflect.TypeOf((*MockLoadBalancerInterface)(nil).GetLoadBalancer), ctx, loadBalancer)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetLoadBalancers", reflect.TypeOf((*MockLoadBalancerInterface)(nil).GetLoadBalancers), ctx, loadBalancer)
 }
 
 // ListLoadBalancers mocks base method.
@@ -1650,19 +1710,19 @@ func (mr *MockLoadBalancingInterfaceMockRecorder) GetListener(ctx, loadBalancerI
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetListener", reflect.TypeOf((*MockLoadBalancingInterface)(nil).GetListener), ctx, loadBalancerID, loadBalancer, listener)
 }
 
-// GetLoadBalancer mocks base method.
-func (m *MockLoadBalancingInterface) GetLoadBalancer(ctx context.Context, loadBalancer *v1alpha1.LoadBalancer) (*loadbalancers.LoadBalancer, error) {
+// GetLoadBalancers mocks base method.
+func (m *MockLoadBalancingInterface) GetLoadBalancers(ctx context.Context, loadBalancer *v1alpha1.LoadBalancer) ([]loadbalancers.LoadBalancer, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetLoadBalancer", ctx, loadBalancer)
-	ret0, _ := ret[0].(*loadbalancers.LoadBalancer)
+	ret := m.ctrl.Call(m, "GetLoadBalancers", ctx, loadBalancer)
+	ret0, _ := ret[0].([]loadbalancers.LoadBalancer)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// GetLoadBalancer indicates an expected call of GetLoadBalancer.
-func (mr *MockLoadBalancingInterfaceMockRecorder) GetLoadBalancer(ctx, loadBalancer any) *gomock.Call {
+// GetLoadBalancers indicates an expected call of GetLoadBalancers.
+func (mr *MockLoadBalancingInterfaceMockRecorder) GetLoadBalancers(ctx, loadBalancer any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetLoadBalancer", reflect.TypeOf((*MockLoadBalancingInterface)(nil).GetLoadBalancer), ctx, loadBalancer)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetLoadBalancers", reflect.TypeOf((*MockLoadBalancingInterface)(nil).GetLoadBalancers), ctx, loadBalancer)
 }
 
 // GetMonitor mocks base method.

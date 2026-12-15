@@ -647,8 +647,33 @@ func (c *NetworkClient) GetFloatingIP(ctx context.Context, portID string) (*floa
 	return &result[0], nil
 }
 
+// ListFloatingIPsByDescription returns the floating IPs with exactly the given
+// description.
+func (c *NetworkClient) ListFloatingIPsByDescription(ctx context.Context, description string) ([]floatingips.FloatingIP, error) {
+	_, span := traceStart(ctx, "GET /network/v2.0/floatingips")
+	defer span.End()
+
+	opts := &floatingips.ListOpts{
+		Description: description,
+	}
+
+	page, err := floatingips.List(c.client, opts).AllPages(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	result, err := floatingips.ExtractFloatingIPs(page)
+	if err != nil {
+		return nil, err
+	}
+
+	return slices.DeleteFunc(result, func(floatingIP floatingips.FloatingIP) bool {
+		return floatingIP.Description != description
+	}), nil
+}
+
 // CreateFloatingIP creates a floating IP.
-func (c *NetworkClient) CreateFloatingIP(ctx context.Context, portID string) (*floatingips.FloatingIP, error) {
+func (c *NetworkClient) CreateFloatingIP(ctx context.Context, portID, description string) (*floatingips.FloatingIP, error) {
 	defer c.retireLists()
 
 	externalNetworks, err := c.ExternalNetworks(ctx)
@@ -662,6 +687,7 @@ func (c *NetworkClient) CreateFloatingIP(ctx context.Context, portID string) (*f
 	opts := &floatingips.CreateOpts{
 		FloatingNetworkID: externalNetworks[0].ID,
 		PortID:            portID,
+		Description:       description,
 	}
 
 	floatingIP, err := floatingips.Create(ctx, c.client, opts).Extract()
@@ -670,6 +696,26 @@ func (c *NetworkClient) CreateFloatingIP(ctx context.Context, portID string) (*f
 	}
 
 	return floatingIP, nil
+}
+
+// UpdateFloatingIP associates a floating IP with a port and sets its
+// description.
+func (c *NetworkClient) UpdateFloatingIP(ctx context.Context, id, portID, description string) (*floatingips.FloatingIP, error) {
+	defer c.retireLists()
+
+	spanAttributes := trace.WithAttributes(
+		attribute.String("network.floating_ip.id", id),
+	)
+
+	_, span := traceStart(ctx, "PUT /network/v2.0/floatingips/{id}", spanAttributes)
+	defer span.End()
+
+	opts := &floatingips.UpdateOpts{
+		PortID:      ptr.To(portID),
+		Description: ptr.To(description),
+	}
+
+	return floatingips.Update(ctx, c.client, id, opts).Extract()
 }
 
 // DeleteFloatingIP deletes a floating IP.

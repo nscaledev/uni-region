@@ -294,3 +294,59 @@ func TestBlockedNetworkPrefix(t *testing.T) {
 		require.Nil(t, (&regionv1.Region{}).BlockedNetworkPrefix(mustParsePrefix(t, "10.0.0.0/8")))
 	})
 }
+
+func TestLoadBalancerSizes(t *testing.T) {
+	t.Parallel()
+
+	sized := &regionv1.Region{
+		Spec: regionv1.RegionSpec{
+			Openstack: &regionv1.RegionOpenstackSpec{
+				LoadBalancer: &regionv1.RegionOpenstackLoadBalancerSpec{
+					DefaultSize: regionv1.LoadBalancerSizeMedium,
+					Flavors: regionv1.LoadBalancerFlavors{
+						Small:  "small-flavor",
+						Medium: "medium-flavor",
+						Large:  "large-flavor",
+					},
+				},
+			},
+		},
+	}
+
+	t.Run("MapsEverySize", func(t *testing.T) {
+		t.Parallel()
+
+		for size, expected := range map[regionv1.LoadBalancerSize]string{
+			regionv1.LoadBalancerSizeSmall:  "small-flavor",
+			regionv1.LoadBalancerSizeMedium: "medium-flavor",
+			regionv1.LoadBalancerSizeLarge:  "large-flavor",
+		} {
+			flavorID, ok := sized.LoadBalancerFlavorID(size)
+			require.True(t, ok, size)
+			require.Equal(t, expected, flavorID, size)
+		}
+
+		require.Equal(t, regionv1.LoadBalancerSizeMedium, sized.DefaultLoadBalancerSize())
+	})
+
+	t.Run("MapsNoEmptySize", func(t *testing.T) {
+		t.Parallel()
+
+		_, ok := sized.LoadBalancerFlavorID("")
+		require.False(t, ok)
+	})
+
+	t.Run("OffersNoSizesWithoutConfiguration", func(t *testing.T) {
+		t.Parallel()
+
+		for _, region := range []*regionv1.Region{
+			nil,
+			{},
+			{Spec: regionv1.RegionSpec{Openstack: &regionv1.RegionOpenstackSpec{}}},
+		} {
+			_, ok := region.LoadBalancerFlavorID(regionv1.LoadBalancerSizeSmall)
+			require.False(t, ok)
+			require.Empty(t, region.DefaultLoadBalancerSize())
+		}
+	})
+}

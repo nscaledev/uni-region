@@ -70,6 +70,19 @@ stored objects rely on for linkage, migration, and operational coordination.
   standalone Volume creation. Flavor IDs must use canonical lowercase,
   hyphenated UUID spelling. CRD admission enforces that static UUID shape,
   uniqueness, and the capacity invariants without provider lookups.
+- `Region.Spec.Openstack.LoadBalancer` maps load balancer sizes to Octavia
+  flavors. Every region offers the same fixed sizes (`small`, `medium`,
+  `large`), so a region that configures the block must map all three; CRD
+  admission enforces it through the fixed `flavors` struct. `defaultSize` is
+  the size given to a new load balancer that requests none and defaults to
+  `small`. Without the block the region offers no sizes. `Region` owns the
+  lookups: `LoadBalancerFlavorID` and `DefaultLoadBalancerSize`, both safe on a
+  region with no configuration.
+- `LoadBalancer.Spec.Size` is the size the load balancer is built at, persisted
+  at create so a later change to the region's default never alters an existing
+  load balancer. Empty means a load balancer created before sizes existed,
+  which uses the provider's default flavor. Remapping a size to another flavor
+  does not rebuild load balancers already built at that size.
 - Namespaced Kubernetes storage scope and platform tenancy scope are separate
   concerns. These objects are namespaced, but their logical visibility and
   authorization are often organization-, project-, identity-, or region-scoped

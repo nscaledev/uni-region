@@ -152,6 +152,10 @@ type RegionOpenstackSpec struct {
 	Network *RegionOpenstackNetworkSpec `json:"network,omitempty"`
 	// BlockStorage is configuration for the block storage service.
 	BlockStorage *RegionOpenstackBlockStorageSpec `json:"blockStorage,omitempty"`
+	// LoadBalancer is configuration for the load balancer service. Without
+	// it the region offers no load balancer sizes, and load balancers use
+	// the provider's default flavor.
+	LoadBalancer *RegionOpenstackLoadBalancerSpec `json:"loadBalancer,omitempty"`
 }
 
 type NamespacedObject struct {
@@ -326,6 +330,29 @@ type RegionOpenstackBlockStorageSpec struct {
 	// volume classes are excluded unless their IDs are explicitly selected. If this
 	// configuration is not defined, no provider volume classes are eligible.
 	VolumeClasses *OpenstackVolumeClassesSpec `json:"volumeClasses,omitempty"`
+}
+
+type RegionOpenstackLoadBalancerSpec struct {
+	// DefaultSize is the size given to a new load balancer that requests
+	// none.
+	// +kubebuilder:default=small
+	DefaultSize LoadBalancerSize `json:"defaultSize,omitempty"`
+	// Flavors maps every load balancer size to an Octavia flavor.
+	Flavors LoadBalancerFlavors `json:"flavors"`
+}
+
+// LoadBalancerFlavors maps each load balancer size to an Octavia flavor ID.
+// Every region offers the same sizes, so each one must be mapped.
+type LoadBalancerFlavors struct {
+	// Small is the Octavia flavor ID for small load balancers.
+	// +kubebuilder:validation:MinLength=1
+	Small string `json:"small"`
+	// Medium is the Octavia flavor ID for medium load balancers.
+	// +kubebuilder:validation:MinLength=1
+	Medium string `json:"medium"`
+	// Large is the Octavia flavor ID for large load balancers.
+	// +kubebuilder:validation:MinLength=1
+	Large string `json:"large"`
 }
 
 type OpenstackVolumeClassesSpec struct {
@@ -831,6 +858,16 @@ type LoadBalancer struct {
 	Status            LoadBalancerStatus `json:"status,omitempty"`
 }
 
+// LoadBalancerSize is a load balancer's capacity tier.
+// +kubebuilder:validation:Enum=small;medium;large
+type LoadBalancerSize string
+
+const (
+	LoadBalancerSizeSmall  LoadBalancerSize = "small"
+	LoadBalancerSizeMedium LoadBalancerSize = "medium"
+	LoadBalancerSizeLarge  LoadBalancerSize = "large"
+)
+
 type LoadBalancerSpec struct {
 	// Pause, if true, will inhibit reconciliation.
 	Pause bool `json:"pause,omitempty"`
@@ -841,6 +878,10 @@ type LoadBalancerSpec struct {
 	RequestedVIPAddress *unikornv1core.IPv4Address `json:"requestedVIPAddress,omitempty"`
 	// PublicIP controls whether a public IP should be allocated.
 	PublicIP bool `json:"publicIP,omitempty"`
+	// Size is the load balancer's capacity tier, mapped by the region to a
+	// provider flavor. Empty only for load balancers created before sizes
+	// existed, which use the provider's default flavor.
+	Size LoadBalancerSize `json:"size,omitempty"`
 	// Listeners is the set of listeners exposed by the load balancer.
 	// +kubebuilder:validation:MinItems=1
 	// +listType=map

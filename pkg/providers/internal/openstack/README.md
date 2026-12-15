@@ -1144,6 +1144,7 @@ The provider reconciles the full topology:
 Cloud-side lookup uses deterministic names:
 
 - load balancer: `lb-{loadBalancer}`
+- floating IP description: `lb-{loadBalancer}`
 - listener: `lb-{loadBalancer}-{listener}-listener`
 - pool: `lb-{loadBalancer}-{listener}-pool`
 - health monitor: `lb-{loadBalancer}-{listener}-monitor`
@@ -1152,7 +1153,11 @@ Those names are not just cosmetic. They are the linkage contract that lets the
 provider re-find and converge existing Octavia resources without mirrored
 provider-state CRDs. Octavia list filters are fuzzy in the same way as other
 OpenStack name filters, so the client always post-filters returned resources by
-exact name and treats duplicate exact matches as consistency errors.
+exact name and treats duplicate exact matches as consistency errors. The one
+exception is the load balancer itself: a resize leaves two with the same name
+for a while, told apart by their size tags (see below). Listener, pool and
+monitor lookups are scoped by load balancer or pool ID, so the two keep
+separate children.
 
 Octavia provisioning status controls the reconcile outcome:
 
@@ -1179,14 +1184,87 @@ handler keeps existing listener protocol and port immutable, and it blocks
 derived Octavia pool protocol, which Octavia does not allow to be updated in
 place.
 
+A load balancer with a size is created with the Octavia flavor its region
+maps the size to, from `spec.openstack.loadBalancer.flavors`, and with the tag
+`size={size}`. The tag records the size the load balancer was built at:
+Octavia reports only the flavor, and an operator may remap a size to another
+flavor without rebuilding what already exists. A load balancer without a size
+is created with neither, so Octavia uses its default flavor. A size the region
+no longer maps is a consistency error at create, reachable only if the
+region's configuration was removed after the load balancer was given a size.
+
+### Resizing
+
+Octavia cannot change a load balancer's flavor in place, so a resize builds a
+replacement and moves the floating IP to it: make before break. The size tag,
+not the flavor, is the trigger: the load balancer whose tag matches
+`spec.size` is current, an untagged one is current for a resource without a
+size, and every other load balancer with the name is replaced. More than one
+current load balancer is a consistency error. Each pass:
+
+1. Creates the current load balancer if there is none. A replacement takes no
+   requested VIP, because the load balancer it replaces still holds it; a
+   resource created with `vipAddress` that has a replaced load balancer is a
+   terminal error. The handler refuses such resizes, so this is reachable only
+   through the rollout window described in [ADMIN.md](./ADMIN.md#load-balancer-sizes).
+2. Converges the floating IP onto the current load balancer, as without a
+   resize, unless a replaced load balancer exists and `publicIP` is on: then
+   the floating IP stays where it is until the cut-over. Turning `publicIP` off
+   deletes it at once, resize or not, before the current load balancer is
+   created or its status is checked, so a replacement Octavia refuses, still
+   building or failed cannot hold it up.
+3. Converges the current load balancer's topology. A replacement Octavia
+   reports `ERROR` is a user-action-required error: the replaced load balancer
+   and the floating IP are untouched and keep serving, and the failed
+   replacement stays until the size changes. Changing it back makes the
+   original current again, so the failed replacement becomes a replaced load
+   balancer and is deleted. A load balancer without a size cannot go back, so
+   it changes to another size instead, whose replacement deletes both at its
+   cut-over. Retrying the same size needs the failed replacement gone first
+   (see [ADMIN.md](./ADMIN.md#load-balancer-sizes)).
+4. Once the topology has converged in this pass, cuts over: moves the floating
+   IP onto the current VIP port, writes the current VIP and listener status, and
+   cascade-deletes the replaced load balancers, skipping any Octavia is still
+   acting on. While any remains the pass yields.
+
+The cut-over waits for Octavia `ACTIVE` on the load balancer, listeners, pools
+and monitors, not for members to read online: gating on member health would
+block a resize forever behind a member that is legitimately down, so a
+health-checked replacement can take the floating IP before its first check.
+
+Until the cut-over, `status.vipAddress` and `status.listeners` describe the
+load balancer still serving. Because every pass yields while a replaced load
+balancer remains, no pass succeeds, and the resource never reads
+`provisioned`, while `status.vipAddress` holds a replaced load balancer's VIP.
+That matters to clients that cannot observe a VIP change, such as the
+Kubernetes cloud controller, which publishes the VIP of an internal load
+balancer only when it reconciles the Service: they wait for `provisioned` on
+the updated generation and then read the new VIP.
+
+The private VIP always changes on a resize and connections open at the
+cut-over are reset; the public IP is kept. A resize briefly needs a second
+load balancer's worth of Octavia capacity in the service project. Spec changes
+made during a resize reach only the replacement. Deprovisioning deletes the
+floating IPs, then every load balancer with the name.
+
 There are a few Octavia-specific constraints worth preserving:
 
 - UDP listeners do not support idle timeouts or Proxy Protocol v2.
 - UDP health checks use Octavia's UDP connect monitor type.
 - TCP pools use Octavia `PROXYV2` only when `proxyProtocolV2` is enabled; the
   load-balancer client pins microversion `2.22` so that protocol is available.
-- Floating IP cleanup runs before cascade-deleting the load balancer because the
-  cascade removes the VIP port that otherwise anchors the floating IP lookup.
+- The floating IP is found by its description, not through the VIP port: the
+  port belongs to Octavia and goes with its load balancer, so a floating IP
+  found only through it could not be moved to another load balancer and would
+  leak if the load balancer disappeared first. A floating IP created before
+  descriptions were set has none, so when the description finds nothing the
+  VIP port is searched as well, and a floating IP found that way is given the
+  description. A floating IP on the wrong port is moved to the VIP port in one
+  Neutron update. More than one floating IP with the description is a
+  consistency error while provisioning; deletion removes all of them.
+- Floating IP cleanup runs before cascade-deleting the load balancer, and runs
+  whether or not the load balancer still exists, because the cascade removes
+  the VIP port that a legacy floating IP is found by.
 
 The load-balancer controller polls, so convergence and drift repair rerun every
 poll, not only on a spec change. A failed floating-IP lookup keeps the last

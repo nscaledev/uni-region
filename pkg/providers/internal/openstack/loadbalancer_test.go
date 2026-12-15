@@ -58,35 +58,18 @@ func TestLoadBalancerNames(t *testing.T) {
 	require.Equal(t, "lb-test-http-monitor", openstack.LoadBalancerMonitorName(loadBalancer, listener))
 }
 
-func TestFindExactLoadBalancer(t *testing.T) {
+// Octavia's name filter is a regular expression, and more than one load
+// balancer has the exact name while a resize replaces one.
+func TestExactLoadBalancers(t *testing.T) {
 	t.Parallel()
 
 	name := openstack.LoadBalancerName(namedLoadBalancerFixture())
 
-	result, err := openstack.FindExactLoadBalancer([]loadbalancers.LoadBalancer{
+	result := openstack.ExactLoadBalancers([]loadbalancers.LoadBalancer{
 		{
 			ID:   "partial",
 			Name: name + "-extra",
 		},
-		{
-			ID:   "match",
-			Name: name,
-		},
-	}, name)
-
-	require.NoError(t, err)
-	require.Equal(t, "match", result.ID)
-
-	_, err = openstack.FindExactLoadBalancer([]loadbalancers.LoadBalancer{
-		{
-			ID:   "partial",
-			Name: name + "-extra",
-		},
-	}, name)
-
-	require.ErrorIs(t, err, coreerrors.ErrResourceNotFound)
-
-	_, err = openstack.FindExactLoadBalancer([]loadbalancers.LoadBalancer{
 		{
 			ID:   "first",
 			Name: name,
@@ -97,7 +80,9 @@ func TestFindExactLoadBalancer(t *testing.T) {
 		},
 	}, name)
 
-	require.ErrorIs(t, err, coreerrors.ErrConsistency)
+	require.Len(t, result, 2)
+	require.Equal(t, "first", result[0].ID)
+	require.Equal(t, "second", result[1].ID)
 }
 
 func TestFindExactListener(t *testing.T) {

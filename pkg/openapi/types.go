@@ -76,6 +76,13 @@ const (
 	LoadBalancerMemberOperatingStatusV2Online    LoadBalancerMemberOperatingStatusV2 = "online"
 )
 
+// Defines values for LoadBalancerSizeV2.
+const (
+	LoadBalancerSizeV2Large  LoadBalancerSizeV2 = "large"
+	LoadBalancerSizeV2Medium LoadBalancerSizeV2 = "medium"
+	LoadBalancerSizeV2Small  LoadBalancerSizeV2 = "small"
+)
+
 // Defines values for NetworkDirection.
 const (
 	NetworkDirectionEgress  NetworkDirection = "egress"
@@ -864,6 +871,10 @@ type LoadBalancerPoolV2 struct {
 	ProxyProtocolV2 *bool `json:"proxyProtocolV2,omitempty"`
 }
 
+// LoadBalancerSizeV2 A load balancer's capacity tier. Every region offers the same sizes, and maps each
+// to a provider flavor.
+type LoadBalancerSizeV2 string
+
 // LoadBalancerV2Create A load balancer creation request.
 type LoadBalancerV2Create struct {
 	// Metadata Metadata required for all API resource reads and writes.
@@ -883,6 +894,18 @@ type LoadBalancerV2CreateSpec struct {
 
 	// PublicIP Whether to allocate a public IP.
 	PublicIP *bool `json:"publicIP,omitempty"`
+
+	// Size The load balancer's size. Omitted on create, the region's default size is used,
+	// or none in a region that does not configure load balancer sizes, where an
+	// explicit size is rejected. Omitted on update, the current size is kept. Once set
+	// it can be changed but not removed; a load balancer read without one predates
+	// sizes. Changing it builds a replacement load balancer and moves the public IP
+	// to it once it is ready, so the public IP is kept and new connections see at
+	// most a brief interruption, but connections open at the switch are reset and the
+	// private VIP changes. The load balancer reads `provisioning` until the switch is
+	// complete, and `vipAddress` is the new address once it reads `provisioned`. A
+	// load balancer created with `vipAddress` cannot change size.
+	Size *LoadBalancerSizeV2 `json:"size,omitempty"`
 
 	// VipAddress The requested virtual IP address. When provided, it must fall within the selected network CIDR.
 	VipAddress *Ipv4Address `json:"vipAddress,omitempty"`
@@ -907,6 +930,18 @@ type LoadBalancerV2Spec struct {
 
 	// PublicIP Whether to allocate a public IP.
 	PublicIP *bool `json:"publicIP,omitempty"`
+
+	// Size The load balancer's size. Omitted on create, the region's default size is used,
+	// or none in a region that does not configure load balancer sizes, where an
+	// explicit size is rejected. Omitted on update, the current size is kept. Once set
+	// it can be changed but not removed; a load balancer read without one predates
+	// sizes. Changing it builds a replacement load balancer and moves the public IP
+	// to it once it is ready, so the public IP is kept and new connections see at
+	// most a brief interruption, but connections open at the switch are reset and the
+	// private VIP changes. The load balancer reads `provisioning` until the switch is
+	// complete, and `vipAddress` is the new address once it reads `provisioned`. A
+	// load balancer created with `vipAddress` cannot change size.
+	Size *LoadBalancerSizeV2 `json:"size,omitempty"`
 }
 
 // LoadBalancerV2Status Read only status information about a load balancer.

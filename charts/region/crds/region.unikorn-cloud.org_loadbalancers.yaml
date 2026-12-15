@@ -181,6 +181,16 @@ spec:
                   IP address.
                 pattern: ^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])$
                 type: string
+              size:
+                description: |-
+                  Size is the load balancer's capacity tier, mapped by the region to a
+                  provider flavor. Empty only for load balancers created before sizes
+                  existed, which use the provider's default flavor.
+                enum:
+                - small
+                - medium
+                - large
+                type: string
               tags:
                 description: |-
                   Tags are an abitrary list of key/value pairs that a client

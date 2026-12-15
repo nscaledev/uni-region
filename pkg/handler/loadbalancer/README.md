@@ -54,6 +54,54 @@ domain-specific resource handlers.
   after the monitor is applied. The handler projects the field as stored and
   does not filter it by provisioning state.
 
+## Sizes
+
+`spec.size` (`small`, `medium` or `large`) is the load balancer's capacity
+tier. The handler reads the network's `Region` on create and update and
+resolves the size to store:
+
+- omitted on create, the region's `defaultSize`; in a region that does not
+  configure load balancer sizes, no size, so the provider's default flavor
+- omitted on update, the current size
+- a requested size equal to that fallback, as is, without consulting the
+  region, so a `PUT` that repeats the current size succeeds even after the
+  region's sizes were removed
+- any other requested size only if the region configures sizes; otherwise 422
+  "load balancer sizes are not available in the region"
+
+The resolved size is stored on the resource, so a later change to the region's
+default never affects an existing load balancer. Sizes are sticky: once set a
+size can change but not be removed, because the API has no way to ask for
+none. A load balancer without a size predates sizes. Setting a size on one
+replaces it, even if the size's flavor is the provider default. See
+[`v1alpha1`](../../apis/unikorn/v1alpha1/README.md) for the region mapping.
+
+Changing the size makes the provider build a replacement load balancer and move
+the public IP to it once it is ready (see the
+[OpenStack provider](../../providers/internal/openstack/README.md#resizing)):
+
+- the public IP is kept; the private VIP changes, and connections open at the
+  switch are reset
+- a load balancer created with `vipAddress` cannot change size (422 "size
+  cannot be changed for a load balancer created with a vipAddress"), because
+  its address cannot move to a replacement while the original holds it
+- `status.vipAddress` and `status.listeners` describe the original until the
+  switch, then the replacement
+- the load balancer reads `provisioning` until the original has been deleted,
+  so it never reads `provisioned` while `status.vipAddress` holds the old VIP.
+  A client that cannot observe a VIP change, such as the NKS cloud controller,
+  waits for `provisioningStatus=provisioned` on the updated generation and then
+  reads `status.vipAddress`, which is the new VIP by then
+- listener and member changes made during a resize reach only the replacement
+- a replacement the provider fails to build leaves the original serving and
+  the load balancer reading `error` with a message saying so; changing the
+  size recovers it. Changing it back deletes the failed replacement, and to
+  retry the same size, change it back and then forward again. A load balancer
+  that had no size cannot go back, so it can only change to another size,
+  which builds that size and deletes the failed replacement once it serves;
+  an operator can instead delete the failed replacement so the same size is
+  retried
+
 ## Invariants And Guard Rails
 
 - `LoadBalancer v2` resources are labeled with `ResourceAPIVersionLabel=2`, and
