@@ -202,6 +202,54 @@ also preserve `ProviderCreateRetrying`, attempt count, runtime state and satisfi
 create gates across restart, without emitting readiness events. Cleanup success
 resumes the existing absence check/reset before gates can admit another attempt.
 
+### Bulk deletes
+
+One controller serves every region from one worker pool. In INST-1821 a bulk
+delete of about 1,080 servers in one project stalled server observation in
+every region. The evidence points to shared Nova reads dominating the slow
+passes. At 16:37 UTC 2,226 ordinary reconciles started while 464 passes that
+ended in Network conflicts still averaged 12.53 seconds. The overall average
+improved then only because the workload mix changed.
+
+A delete pass is a Deprovision call: the provider's checks and DELETE, then the
+release of consumed-resource references. A Network or security group 409 in
+that release yields the whole pass. The 10 second requeue happens outside the
+worker, but the next pass repeats the provider checks before it reaches the
+release again. Two measures bound this:
+
+- At most `--server-max-concurrent-deletes` Deprovision calls run at once. It
+  limits concurrent Deprovision calls; it does not reserve workers for any
+  other stage. A pass that finds every slot held yields with reason
+  `Deprovisioning` before it looks up a provider or contacts the cloud. Core
+  still writes the Server's status for that yield. The slot is taken without
+  waiting, because a reconcile must not block, and it is released however the
+  pass ends.
+- A reference release that conflicts is retried with backoff before the pass
+  yields. Each attempt is Core's `manager.RemoveResourceReference`: a cached
+  read, an update with optimistic locking, and a missing resource counted as
+  released. Only the conflict it reports as `provisioners.ErrYield` is retried.
+  A retry that runs out yields as before.
+
+`--server-max-concurrent-deletes` and `--max-concurrency` are independent
+counts. Neither is derived from or clamped to the other. Both have defaults
+from the node's CPU count: `--max-concurrency` is the CPU count, and
+`--server-max-concurrent-deletes` a quarter of it, rounded down, at least one.
+The chart sets them with `serverController.maxConcurrency` and
+`serverController.maxConcurrentDeletes`, both unset by default, and omits a
+value that is not positive. Workers are goroutines waiting on I/O, so their
+count bounds requests in flight, not CPU use. The production example is 128
+workers and 32 delete slots, which a 128-CPU node gets by default.
+
+The controller reads both counts as parsed, after any `extraFlags` override. A
+count that is not positive falls back to its default with a warning, so a bad
+value never stops the controller. It then logs the counts in force. When the
+delete cap is not below the worker count, as on a one-CPU node or with a
+lowered `--max-concurrency`, it also warns that no worker is guaranteed for
+observation, but keeps both counts.
+
+The provider also spaces the DELETEs it re-sends while Nova deletes a server:
+see the OpenStack provider README.
+
 ## Managed cloud-init augmentation
 
 A server with an SSH certificate authority gets one managed part appended to

@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/servers"
 	"github.com/stretchr/testify/require"
@@ -161,6 +162,32 @@ func TestDeleteServerRetriesFailedDelete(t *testing.T) {
 	err = teardownProvider(cli, endpoint).DeleteServer(t.Context(), contractIdentity(), server)
 	require.ErrorIs(t, err, provisioners.ErrYield)
 	require.NoError(t, teardownProvider(cli, endpoint).DeleteServer(t.Context(), contractIdentity(), server))
+}
+
+func TestDeleteServerSpacesResentDeletes(t *testing.T) {
+	t.Parallel()
+
+	// Only the first pass and the pass after the resend interval send DELETE;
+	// the passes between them poll.
+	endpoint := newTeardownOpenstack(t,
+		novaServer("ACTIVE", ""), novaDelete(http.StatusNoContent),
+		novaServer("ACTIVE", "deleting"),
+		novaServer("ACTIVE", "deleting"),
+		novaServer("ACTIVE", "deleting"), novaDelete(http.StatusNoContent),
+	)
+	cli := contractRetryClient(t, contractOpenstackIdentity())
+	server := teardownServer()
+	provider := teardownProvider(cli, endpoint)
+
+	now := time.Now()
+
+	openstack.SetServerDeleteClockForTest(provider, func() time.Time { return now })
+
+	for _, advance := range []time.Duration{0, time.Second, openstack.ServerDeleteResendIntervalForTest - 2*time.Second, time.Second} {
+		now = now.Add(advance)
+
+		require.ErrorIs(t, provider.DeleteServer(t.Context(), contractIdentity(), server), provisioners.ErrYield)
+	}
 }
 
 func TestDeleteServerPresentRetainsNetworking(t *testing.T) {

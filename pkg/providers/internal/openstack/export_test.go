@@ -246,6 +246,13 @@ func NewTestProvider(client client.Client, region *unikornv1.Region) *Provider {
 	}
 }
 
+// SetServerDeleteClockForTest sets the clock that spaces re-sent server DELETEs.
+func SetServerDeleteClockForTest(p *Provider, now func() time.Time) {
+	p.serverDeletes.now = now
+}
+
+const ServerDeleteResendIntervalForTest = serverDeleteResendInterval
+
 type TestProviderCredentials struct {
 	UserID    string
 	Password  string

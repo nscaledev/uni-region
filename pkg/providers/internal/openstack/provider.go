@@ -126,6 +126,9 @@ type Provider struct {
 	// imageCache is used to downsample the OpenStack image API, because responses can
 	// take seconds. This reduces the effect of that latency on all callers.
 	imageCache *cache.RefreshAheadCache[types.Image, *types.Image]
+
+	// serverDeletes spaces DELETEs re-sent to a server Nova is deleting.
+	serverDeletes serverDeleteRecord
 }
 
 var _ types.Provider = &Provider{}
@@ -3695,8 +3698,13 @@ func (p *Provider) DeleteServer(ctx context.Context, identity *unikornv1.Identit
 
 		// Nova can retain deleting after failed synchronous cleanup; let it
 		// distinguish a retry from an already-running asynchronous deletion.
-		if err := compute.DeleteServer(ctx, openstackServer.ID); err != nil && !gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
-			return err
+		// Between re-sends a pass only polls: see serverDeleteResendInterval.
+		if p.serverDeletes.due(openstackServer.ID) {
+			if err := compute.DeleteServer(ctx, openstackServer.ID); err != nil && !gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
+				return err
+			}
+
+			p.serverDeletes.record(openstackServer.ID)
 		}
 
 		log.Info("waiting for provider server deletion", "novaServerID", openstackServer.ID)

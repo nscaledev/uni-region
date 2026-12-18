@@ -99,3 +99,11 @@ func NewForTest(server *unikornv1.Server, providers providers.Providers, options
 func EmitTransitions(ctx context.Context, p *Provisioner, scheme *runtime.Scheme, before *unikornv1.Server, provider types.Provider) {
 	p.emitTransitions(ctx, scheme, before, provider)
 }
+
+func ClearResourceReferencesForTest(ctx context.Context, cli client.Client, resources client.ObjectList, options *client.ListOptions, reference string) error {
+	return clearResourceReferences(ctx, cli, resources, options, reference)
+}
+
+func AcquireDeleteSlotForTest(o *Options) (func(), bool) {
+	return o.acquireDeleteSlot()
+}

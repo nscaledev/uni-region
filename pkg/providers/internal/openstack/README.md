@@ -310,7 +310,12 @@ The full operator procedure lives in [./ADMIN.md](./ADMIN.md).
   `block_device_mapping`) aborts cleanly on delete without reaching Ironic, so
   its delete is requested at once. Other states, including `deleting`, retry
   DELETE so failed synchronous cleanup on a down compute host can recover;
-  Nova suppresses duplicate asynchronous deletions.
+  Nova suppresses duplicate asynchronous deletions. A re-send waits five
+  minutes (`serverDeleteResendInterval`) after the last accepted DELETE, and the
+  passes between only poll. Without that, a bulk delete of about 1,080 servers
+  sent about 62 DELETEs each (INST-1821). A failed DELETE is not recorded, so
+  the next pass sends again. The record is per process: a restart costs one
+  DELETE per deleting server.
   The hold is read from one `GetServer`, so a delete can land in
   the instant after Nova saves `spawning`; that window is one API round trip.
   A held pass sets the Server's `DeletionHeld` condition True with the Nova
@@ -1066,8 +1071,9 @@ projects.
 
 `DeleteServer` does not retire. A list from before a delete can only show the
 server still present, and every reader treats that as "not gone yet": teardown
-yields, and the create-retry gate holds off. Teardown re-sends DELETE every
-pass, so retiring there would stop a project mid-deletion keeping a list at all.
+yields, and the create-retry gate holds off. Teardown re-sends DELETE while
+Nova still lists the server, so retiring there would stop a project
+mid-deletion keeping a list at all.
 Console calls do not retire either; they change nothing a list shows.
 
 The kept list is per process. The server controller, the volume controller and
