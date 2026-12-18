@@ -209,9 +209,10 @@ serverController:
   # controller uses the node's CPU count, as it does for zero or less.
   maxConcurrency: ~
   # Maximum concurrent Server Deprovision calls. Independent of
-  # maxConcurrency, never derived from it. Zero or less uses the default, 32.
+  # maxConcurrency, never derived from it. Unset, or zero or less, the
+  # controller uses a quarter of the node's CPU count, at least one.
   # Production example: 128 workers and 32 delete slots.
-  maxConcurrentDeletes: 32
+  maxConcurrentDeletes: ~
   # Allows resource limits to be set.
   resources:
     limits:

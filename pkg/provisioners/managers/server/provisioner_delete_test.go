@@ -140,7 +140,7 @@ func TestClearResourceReferencesSkipsUnreferencedResources(t *testing.T) {
 }
 
 // productionOptions parses the production example flags, 128 workers and the
-// default 32 delete slots, through the same flag sets the controller uses.
+// 32 delete slots, through the same flag sets the controller uses.
 func productionOptions(t *testing.T, args ...string) (*coreoptions.Options, *serverprovisioner.Options) {
 	t.Helper()
 
@@ -151,7 +151,7 @@ func productionOptions(t *testing.T, args ...string) (*coreoptions.Options, *ser
 	core.AddFlags(flags)
 	server.AddFlags(flags)
 
-	require.NoError(t, flags.Parse(append([]string{"--max-concurrency=128"}, args...)))
+	require.NoError(t, flags.Parse(append([]string{"--max-concurrency=128", "--server-max-concurrent-deletes=32"}, args...)))
 	core.MaxConcurrentReconciles = server.SetConcurrency(t.Context(), core.MaxConcurrentReconciles)
 
 	return core, server
@@ -159,6 +159,12 @@ func productionOptions(t *testing.T, args ...string) (*coreoptions.Options, *ser
 
 // TestDeleteSlotsUseTheLastParsedFlags pins that a Helm extraFlags override,
 // which follows the chart's own flag, is the value in force.
+func TestDeleteSlotsDefaultToAQuarterOfTheCPUCount(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, max(runtime.NumCPU()/4, 1), serverprovisioner.NewOptions().MaxConcurrentDeletes)
+}
+
 func TestDeleteSlotsUseTheLastParsedFlags(t *testing.T) {
 	t.Parallel()
 
@@ -180,11 +186,13 @@ func TestDeleteSlotsUseTheLastParsedFlags(t *testing.T) {
 func TestConcurrencyFallsBackToDefaults(t *testing.T) {
 	t.Parallel()
 
+	quarter := max(runtime.NumCPU()/4, 1)
+
 	for name, tc := range map[string]struct{ workers, deletes, wantWorkers, wantDeletes int }{
 		"zero workers":     {0, 8, runtime.NumCPU(), 8},
 		"negative workers": {-1, 8, runtime.NumCPU(), 8},
-		"zero deletes":     {128, 0, 128, 32},
-		"negative deletes": {128, -1, 128, 32},
+		"zero deletes":     {128, 0, 128, quarter},
+		"negative deletes": {128, -1, 128, quarter},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -206,14 +214,18 @@ func TestConcurrencyFallsBackToDefaults(t *testing.T) {
 	}
 }
 
-// TestDeleteSlotsAllowACapAtTheWorkerCount pins that a small node, whose CPU
-// count defaults --max-concurrency to the delete cap or below, keeps both
-// counts as set. The controller logs a warning instead.
+// TestDeleteSlotsAllowACapAtTheWorkerCount pins that a delete cap at or above
+// the worker count, as on a one-CPU node or with a low --max-concurrency, keeps
+// both counts as set. The controller logs a warning instead.
 func TestDeleteSlotsAllowACapAtTheWorkerCount(t *testing.T) {
 	t.Parallel()
 
-	for _, workers := range []int{4, 32} {
-		require.Equal(t, workers, serverprovisioner.NewOptions().SetConcurrency(t.Context(), workers))
+	for _, deletes := range []int{4, 8} {
+		options := serverprovisioner.NewOptions()
+		options.MaxConcurrentDeletes = deletes
+
+		require.Equal(t, 4, options.SetConcurrency(t.Context(), 4))
+		require.Equal(t, deletes, options.MaxConcurrentDeletes)
 	}
 }
 

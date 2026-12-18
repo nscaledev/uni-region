@@ -231,19 +231,21 @@ release again. Two measures bound this:
   A retry that runs out yields as before.
 
 `--server-max-concurrent-deletes` and `--max-concurrency` are independent
-counts. Neither is derived from or clamped to the other. Both have defaults:
-the chart sets them with `serverController.maxConcurrentDeletes`, default 32,
-and `serverController.maxConcurrency`, unset by default, and omits a value that
-is not positive. Unset, `--max-concurrency` is the node's CPU count. Workers are
-goroutines waiting on I/O, so that count bounds requests in flight, not CPU
-use. The production example is 128 workers and 32 delete slots.
+counts. Neither is derived from or clamped to the other. Both have defaults
+from the node's CPU count: `--max-concurrency` is the CPU count, and
+`--server-max-concurrent-deletes` a quarter of it, rounded down, at least one.
+The chart sets them with `serverController.maxConcurrency` and
+`serverController.maxConcurrentDeletes`, both unset by default, and omits a
+value that is not positive. Workers are goroutines waiting on I/O, so their
+count bounds requests in flight, not CPU use. The production example is 128
+workers and 32 delete slots, which a 128-CPU node gets by default.
 
 The controller reads both counts as parsed, after any `extraFlags` override. A
-count that is not positive falls back to its default, the CPU count or 32,
-with a warning, so a bad value never stops the controller. It then logs the
-counts in force. When the delete cap is not below the worker count it also
-warns that no worker is guaranteed for observation, but keeps both counts, as
-on a small node the defaults can meet.
+count that is not positive falls back to its default with a warning, so a bad
+value never stops the controller. It then logs the counts in force. When the
+delete cap is not below the worker count, as on a one-CPU node or with a
+lowered `--max-concurrency`, it also warns that no worker is guaranteed for
+observation, but keeps both counts.
 
 The provider also spaces the DELETEs it re-sends while Nova deletes a server:
 see the OpenStack provider README.

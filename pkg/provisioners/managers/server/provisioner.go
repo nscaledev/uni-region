@@ -52,12 +52,17 @@ import (
 
 const (
 	defaultProviderCreateMaxAttempts = 3
-	defaultMaxConcurrentDeletes      = 32
 
 	eventReasonProviderCreateRetrying   = "ProviderCreateRetrying"
 	eventReasonProviderCreateRetryReady = "ProviderCreateRetryReady"
 	eventReasonProviderCreateFailed     = "ProviderCreateFailed"
 )
+
+// defaultMaxConcurrentDeletes is a quarter of the CPU count, at least one: 32
+// on the 128-CPU nodes prod ran in INST-1821.
+func defaultMaxConcurrentDeletes() int {
+	return max(goruntime.NumCPU()/4, 1)
+}
 
 // Options allows access to CLI options in the provisioner.
 type Options struct {
@@ -86,7 +91,8 @@ func (o *Options) SetMetrics(metrics *Metrics) {
 // SetConcurrency sizes the delete cap and returns the worker count to run.
 // Called by the controller factory once flags are parsed, so it sees the
 // values in force, extra flags included.  A count that is not positive falls
-// back to its default, the CPU count for workers and 32 for deletes, with a
+// back to its default, the CPU count for workers and a quarter of it for
+// deletes, with a
 // warning, so a bad value never stops the controller.  The two counts are
 // otherwise independent: neither is derived from or clamped to the other.
 func (o *Options) SetConcurrency(ctx context.Context, workers int) int {
@@ -99,15 +105,15 @@ func (o *Options) SetConcurrency(ctx context.Context, workers int) int {
 	}
 
 	if o.MaxConcurrentDeletes < 1 {
-		log.Info("--server-max-concurrent-deletes is not positive, using the default", "configured", o.MaxConcurrentDeletes, "maxConcurrentDeletes", defaultMaxConcurrentDeletes)
+		log.Info("--server-max-concurrent-deletes is not positive, using the default", "configured", o.MaxConcurrentDeletes, "maxConcurrentDeletes", defaultMaxConcurrentDeletes())
 
-		o.MaxConcurrentDeletes = defaultMaxConcurrentDeletes
+		o.MaxConcurrentDeletes = defaultMaxConcurrentDeletes()
 	}
 
 	log.Info("server controller concurrency", "workers", workers, "maxConcurrentDeletes", o.MaxConcurrentDeletes)
 
-	// A warning, not a fallback: on a small node --max-concurrency defaults to
-	// the CPU count, which can meet the default delete cap.
+	// A warning, not a fallback: a one-CPU node meets the default delete cap,
+	// and an operator may lower --max-concurrency without the cap.
 	if o.MaxConcurrentDeletes >= workers {
 		log.Info("server delete cap leaves no worker for observation: --server-max-concurrent-deletes is not below --max-concurrency", "workers", workers, "maxConcurrentDeletes", o.MaxConcurrentDeletes)
 	}
@@ -136,7 +142,7 @@ func (o *Options) acquireDeleteSlot() (func(), bool) {
 func NewOptions() *Options {
 	return &Options{
 		ProviderCreateMaxAttempts: defaultProviderCreateMaxAttempts,
-		MaxConcurrentDeletes:      defaultMaxConcurrentDeletes,
+		MaxConcurrentDeletes:      defaultMaxConcurrentDeletes(),
 	}
 }
 
@@ -147,7 +153,7 @@ func (o *Options) AddFlags(f *pflag.FlagSet) {
 
 	f.Int32Var(&o.ProviderCreateMaxAttempts, "provider-create-max-attempts", o.ProviderCreateMaxAttempts, "Maximum provider server create attempts before surfacing an error")
 	f.BoolVar(&o.RebuildOnUserData, "server-user-data-rebuild", false, "Rebuild servers when their user data changes")
-	f.IntVar(&o.MaxConcurrentDeletes, "server-max-concurrent-deletes", defaultMaxConcurrentDeletes, "Maximum server delete passes in flight")
+	f.IntVar(&o.MaxConcurrentDeletes, "server-max-concurrent-deletes", defaultMaxConcurrentDeletes(), "Maximum server delete passes in flight, default a quarter of the CPU count")
 }
 
 // Provisioner encapsulates control plane provisioning.
