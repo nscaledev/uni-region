@@ -211,8 +211,8 @@ project (INST-1821) from stalling the rest:
 - At most `--server-max-concurrent-deletes` delete passes run at once, 32 by
   default: a quarter of the 128 workers prod ran in INST-1821. It is a fixed
   number, not a share of `--max-concurrency`; with 32 workers or fewer it caps
-  nothing. The chart sets both (`serverController.maxConcurrency`, 128, and
-  `serverController.maxConcurrentDeletes`, 32). Unset, `--max-concurrency`
+  nothing. The chart sets it with `serverController.maxConcurrentDeletes`, and
+  `--max-concurrency` with `serverController.maxConcurrency`. Unset, the latter
   defaults to the node's CPU count, which is how prod reached 128: workers are
   goroutines waiting on I/O, so the count bounds requests in flight, not CPU
   use. A pass that finds every slot

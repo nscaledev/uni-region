@@ -206,8 +206,8 @@ serverController:
   userDataRebuild: false
   # Reconcile workers. Each is a goroutine waiting on the cloud or the API
   # server, not a CPU, so this bounds the requests in flight. Unset, the
-  # controller would use the node's CPU count.
-  maxConcurrency: 128
+  # controller uses the node's CPU count.
+  maxConcurrency: ~
   # Maximum Server delete passes in flight, so deletes cannot hold every
   # worker.
   maxConcurrentDeletes: 32
