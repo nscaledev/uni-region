@@ -202,6 +202,26 @@ also preserve `ProviderCreateRetrying`, attempt count, runtime state and satisfi
 create gates across restart, without emitting readiness events. Cleanup success
 resumes the existing absence check/reset before gates can admit another attempt.
 
+### Bulk deletes
+
+One controller serves every region, so a delete pass holds a worker that
+observation in all regions shares. Two measures keep a bulk delete in one
+project (INST-1821) from stalling the rest:
+
+- At most `--server-max-concurrent-deletes` delete passes run at once. The
+  default, 0, is a quarter of `--max-concurrency`. A pass that finds every slot
+  held yields with reason `Deprovisioning` before it touches the cloud, so it
+  frees its worker at once. The slot is taken without waiting: a reconcile must
+  not block.
+- A project's servers all reference its network and security groups, so their
+  releases update the same objects at once. A conflict is retried on a fresh
+  read with backoff and keeps optimistic locking. Only a retry that runs out
+  yields, as `manager.ClearResourceReferences` does on any conflict. Without the
+  retry most workers lose the race, wait a yield interval, and lose it again.
+
+The provider also spaces the DELETEs it re-sends while Nova deletes a server:
+see the OpenStack provider README.
+
 ## Managed cloud-init augmentation
 
 A server with an SSH certificate authority gets one managed part appended to

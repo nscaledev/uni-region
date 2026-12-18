@@ -38,10 +38,14 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -60,16 +64,48 @@ type Options struct {
 	ProviderCreateMaxAttempts int32
 	// RebuildOnUserData makes a user-data change rebuild the server.
 	RebuildOnUserData bool
+	// MaxConcurrentDeletes caps the delete passes in flight. Zero is a
+	// quarter of the controller's workers.
+	MaxConcurrentDeletes int
 
 	// metrics are attached by the controller factory once the meter exists.
 	// Nil until then, and nil in tests.
 	metrics *Metrics
+	// deleteSlots holds a token per delete pass in flight. Nil, so uncapped,
+	// until the controller factory sizes it, and in tests.
+	deleteSlots chan struct{}
 }
 
 // SetMetrics attaches the lifecycle instruments.  Called by the controller
 // factory after OpenTelemetry setup, which is why this is not a flag.
 func (o *Options) SetMetrics(metrics *Metrics) {
 	o.metrics = metrics
+}
+
+// SetDeleteSlots sizes the delete cap from the controller's worker count,
+// which only the controller factory knows.
+func (o *Options) SetDeleteSlots(workers int) {
+	limit := o.MaxConcurrentDeletes
+	if limit < 1 {
+		limit = max(workers/4, 1)
+	}
+
+	o.deleteSlots = make(chan struct{}, limit)
+}
+
+// acquireDeleteSlot takes a delete slot without waiting, and returns its
+// release, or false when every slot is held.
+func (o *Options) acquireDeleteSlot() (func(), bool) {
+	if o.deleteSlots == nil {
+		return func() {}, true
+	}
+
+	select {
+	case o.deleteSlots <- struct{}{}:
+		return func() { <-o.deleteSlots }, true
+	default:
+		return nil, false
+	}
 }
 
 // NewOptions returns server controller options with production defaults.
@@ -86,6 +122,7 @@ func (o *Options) AddFlags(f *pflag.FlagSet) {
 
 	f.Int32Var(&o.ProviderCreateMaxAttempts, "provider-create-max-attempts", o.ProviderCreateMaxAttempts, "Maximum provider server create attempts before surfacing an error")
 	f.BoolVar(&o.RebuildOnUserData, "server-user-data-rebuild", false, "Rebuild servers when their user data changes")
+	f.IntVar(&o.MaxConcurrentDeletes, "server-max-concurrent-deletes", 0, "Maximum server delete passes in flight, 0 for a quarter of --max-concurrency")
 }
 
 // Provisioner encapsulates control plane provisioning.
@@ -232,11 +269,11 @@ func (p *Provisioner) removeConsumedResourceReferences(ctx context.Context, cli 
 }
 
 func (p *Provisioner) clearConsumedResourceReferences(ctx context.Context, cli client.Client, reference string) error {
-	if err := manager.ClearResourceReferences(ctx, cli, &unikornv1.NetworkList{}, p.identityListOptions(), reference); err != nil {
+	if err := clearResourceReferences(ctx, cli, &unikornv1.NetworkList{}, p.identityListOptions(), reference); err != nil {
 		return fmt.Errorf("%w: failed to clear network references", err)
 	}
 
-	if err := manager.ClearResourceReferences(ctx, cli, &unikornv1.SecurityGroupList{}, p.identityListOptions(), reference); err != nil {
+	if err := clearResourceReferences(ctx, cli, &unikornv1.SecurityGroupList{}, p.identityListOptions(), reference); err != nil {
 		return fmt.Errorf("%w: failed to clear security group references", err)
 	}
 
@@ -245,6 +282,42 @@ func (p *Provisioner) clearConsumedResourceReferences(ctx context.Context, cli c
 	}
 
 	return nil
+}
+
+// clearResourceReferences removes reference from every listed resource, as
+// manager.ClearResourceReferences does, but retries a conflict on a fresh read
+// instead of yielding. A project's servers share its network and security
+// groups, so a bulk delete has every worker removing its reference from the
+// same object: a yield there loses the pass, and the next pass loses the race
+// again. A retry that runs out still yields.
+func clearResourceReferences(ctx context.Context, cli client.Client, resources client.ObjectList, options *client.ListOptions, reference string) error {
+	if err := cli.List(ctx, resources, options); err != nil {
+		return err
+	}
+
+	return meta.EachListItem(resources, func(item runtime.Object) error {
+		object, ok := item.(client.Object)
+		if !ok || !controllerutil.ContainsFinalizer(object, reference) {
+			return nil
+		}
+
+		err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+			if err := cli.Get(ctx, client.ObjectKeyFromObject(object), object); err != nil {
+				return client.IgnoreNotFound(err)
+			}
+
+			if !controllerutil.RemoveFinalizer(object, reference) {
+				return nil
+			}
+
+			return client.IgnoreNotFound(cli.Update(ctx, object))
+		})
+		if kerrors.IsConflict(err) {
+			return provisioners.ErrYield
+		}
+
+		return err
+	})
 }
 
 // identityListOptions lists all resources associated with an identity.
@@ -672,6 +745,16 @@ func (p *Provisioner) Deprovision(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+
+	// A delete pass can wait seconds on the cloud and on shared references.
+	// Capping the workers deletes hold keeps a bulk delete in one region from
+	// stalling server observation in every region. See the README.
+	release, ok := p.options.acquireDeleteSlot()
+	if !ok {
+		return provisioners.Yield(unikornv1core.ConditionReasonDeprovisioning, "waiting for other server deletions to finish")
+	}
+
+	defer release()
 
 	provider, identity, err := p.ProviderAndIdentity(ctx, p.server)
 	if err != nil {
