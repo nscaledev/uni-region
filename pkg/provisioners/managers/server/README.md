@@ -231,15 +231,19 @@ release again. Two measures bound this:
   A retry that runs out yields as before.
 
 `--server-max-concurrent-deletes` and `--max-concurrency` are independent
-counts. Neither is derived from or clamped to the other, and both must be
-positive. The chart sets them with `serverController.maxConcurrentDeletes`,
-default 32, and `serverController.maxConcurrency`, unset by default. Unset,
-`--max-concurrency` is the node's CPU count. Workers are goroutines waiting on
-I/O, so that count bounds requests in flight, not CPU use. The production
-example is 128 workers and 32 delete slots. At startup the controller logs both
-counts as parsed, after any `extraFlags` override. When the delete cap is not
-below the worker count it logs that no worker is guaranteed for observation,
-but still starts, because on a small node the defaults can meet.
+counts. Neither is derived from or clamped to the other. Both have defaults:
+the chart sets them with `serverController.maxConcurrentDeletes`, default 32,
+and `serverController.maxConcurrency`, unset by default, and omits a value that
+is not positive. Unset, `--max-concurrency` is the node's CPU count. Workers are
+goroutines waiting on I/O, so that count bounds requests in flight, not CPU
+use. The production example is 128 workers and 32 delete slots.
+
+The controller reads both counts as parsed, after any `extraFlags` override. A
+count that is not positive falls back to its default, the CPU count or 32,
+with a warning, so a bad value never stops the controller. It then logs the
+counts in force. When the delete cap is not below the worker count it also
+warns that no worker is guaranteed for observation, but keeps both counts, as
+on a small node the defaults can meet.
 
 The provider also spaces the DELETEs it re-sends while Nova deletes a server:
 see the OpenStack provider README.

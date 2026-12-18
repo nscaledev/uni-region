@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	goruntime "runtime"
 	"strings"
 
 	"github.com/spf13/pflag"
@@ -82,27 +83,30 @@ func (o *Options) SetMetrics(metrics *Metrics) {
 	o.metrics = metrics
 }
 
-// ErrInvalidConcurrency is returned when a worker or delete count is not positive.
-var ErrInvalidConcurrency = errors.New("invalid concurrency")
+// SetConcurrency sizes the delete cap and returns the worker count to run.
+// Called by the controller factory once flags are parsed, so it sees the
+// values in force, extra flags included.  A count that is not positive falls
+// back to its default, the CPU count for workers and 32 for deletes, with a
+// warning, so a bad value never stops the controller.  The two counts are
+// otherwise independent: neither is derived from or clamped to the other.
+func (o *Options) SetConcurrency(ctx context.Context, workers int) int {
+	log := log.FromContext(ctx)
 
-// SetDeleteSlots validates the worker and delete counts and sizes the delete
-// cap.  Called by the controller factory once flags are parsed, so it sees
-// the values in force, extra flags included.  The two counts are independent:
-// neither is derived from or clamped to the other.
-func (o *Options) SetDeleteSlots(ctx context.Context, workers int) error {
 	if workers < 1 {
-		return fmt.Errorf("%w: --max-concurrency must be positive, got %d", ErrInvalidConcurrency, workers)
+		log.Info("--max-concurrency is not positive, using the CPU count", "configured", workers, "workers", goruntime.NumCPU())
+
+		workers = goruntime.NumCPU()
 	}
 
 	if o.MaxConcurrentDeletes < 1 {
-		return fmt.Errorf("%w: --server-max-concurrent-deletes must be positive, got %d", ErrInvalidConcurrency, o.MaxConcurrentDeletes)
-	}
+		log.Info("--server-max-concurrent-deletes is not positive, using the default", "configured", o.MaxConcurrentDeletes, "maxConcurrentDeletes", defaultMaxConcurrentDeletes)
 
-	log := log.FromContext(ctx)
+		o.MaxConcurrentDeletes = defaultMaxConcurrentDeletes
+	}
 
 	log.Info("server controller concurrency", "workers", workers, "maxConcurrentDeletes", o.MaxConcurrentDeletes)
 
-	// A warning, not an error: on a small node --max-concurrency defaults to
+	// A warning, not a fallback: on a small node --max-concurrency defaults to
 	// the CPU count, which can meet the default delete cap.
 	if o.MaxConcurrentDeletes >= workers {
 		log.Info("server delete cap leaves no worker for observation: --server-max-concurrent-deletes is not below --max-concurrency", "workers", workers, "maxConcurrentDeletes", o.MaxConcurrentDeletes)
@@ -110,7 +114,7 @@ func (o *Options) SetDeleteSlots(ctx context.Context, workers int) error {
 
 	o.deleteSlots = make(chan struct{}, o.MaxConcurrentDeletes)
 
-	return nil
+	return workers
 }
 
 // acquireDeleteSlot takes a delete slot without waiting, and returns its

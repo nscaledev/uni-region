@@ -71,10 +71,8 @@ func (f *Factory) Options() coremanager.ControllerOptions {
 // OpenTelemetry up before calling this, and not before Options, which is why
 // the instruments are attached here rather than constructed with the options.
 func (f *Factory) Initialize(ctx context.Context, manager manager.Manager, options *options.Options) error {
-	// Before the provider cache, so a bad count fails fast.
-	if err := f.options.SetDeleteSlots(ctx, options.MaxConcurrentReconciles); err != nil {
-		return err
-	}
+	// core builds the controller from these options after this returns.
+	options.MaxConcurrentReconciles = f.options.SetConcurrency(ctx, options.MaxConcurrentReconciles)
 
 	if err := f.ProvidersInit.Initialize(ctx, manager, options); err != nil {
 		return err

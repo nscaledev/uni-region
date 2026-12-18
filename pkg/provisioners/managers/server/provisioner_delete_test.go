@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -151,7 +152,7 @@ func productionOptions(t *testing.T, args ...string) (*coreoptions.Options, *ser
 	server.AddFlags(flags)
 
 	require.NoError(t, flags.Parse(append([]string{"--max-concurrency=128"}, args...)))
-	require.NoError(t, server.SetDeleteSlots(t.Context(), core.MaxConcurrentReconciles))
+	core.MaxConcurrentReconciles = server.SetConcurrency(t.Context(), core.MaxConcurrentReconciles)
 
 	return core, server
 }
@@ -174,14 +175,16 @@ func TestDeleteSlotsUseTheLastParsedFlags(t *testing.T) {
 	require.False(t, ok)
 }
 
-func TestDeleteSlotsRejectNonPositiveCounts(t *testing.T) {
+// TestConcurrencyFallsBackToDefaults pins that a count that is not positive
+// runs with its default instead of stopping the controller.
+func TestConcurrencyFallsBackToDefaults(t *testing.T) {
 	t.Parallel()
 
-	for name, tc := range map[string]struct{ workers, deletes int }{
-		"zero workers":     {0, 32},
-		"negative workers": {-1, 32},
-		"zero deletes":     {128, 0},
-		"negative deletes": {128, -1},
+	for name, tc := range map[string]struct{ workers, deletes, wantWorkers, wantDeletes int }{
+		"zero workers":     {0, 8, runtime.NumCPU(), 8},
+		"negative workers": {-1, 8, runtime.NumCPU(), 8},
+		"zero deletes":     {128, 0, 128, 32},
+		"negative deletes": {128, -1, 128, 32},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -189,19 +192,28 @@ func TestDeleteSlotsRejectNonPositiveCounts(t *testing.T) {
 			options := serverprovisioner.NewOptions()
 			options.MaxConcurrentDeletes = tc.deletes
 
-			require.ErrorIs(t, options.SetDeleteSlots(t.Context(), tc.workers), serverprovisioner.ErrInvalidConcurrency)
+			require.Equal(t, tc.wantWorkers, options.SetConcurrency(t.Context(), tc.workers))
+			require.Equal(t, tc.wantDeletes, options.MaxConcurrentDeletes)
+
+			for range tc.wantDeletes {
+				_, ok := serverprovisioner.AcquireDeleteSlotForTest(options)
+				require.True(t, ok)
+			}
+
+			_, ok := serverprovisioner.AcquireDeleteSlotForTest(options)
+			require.False(t, ok)
 		})
 	}
 }
 
 // TestDeleteSlotsAllowACapAtTheWorkerCount pins that a small node, whose CPU
-// count defaults --max-concurrency to the delete cap or below, still starts.
-// The controller logs a warning instead.
+// count defaults --max-concurrency to the delete cap or below, keeps both
+// counts as set. The controller logs a warning instead.
 func TestDeleteSlotsAllowACapAtTheWorkerCount(t *testing.T) {
 	t.Parallel()
 
 	for _, workers := range []int{4, 32} {
-		require.NoError(t, serverprovisioner.NewOptions().SetDeleteSlots(t.Context(), workers))
+		require.Equal(t, workers, serverprovisioner.NewOptions().SetConcurrency(t.Context(), workers))
 	}
 }
 
@@ -210,7 +222,7 @@ func TestDeprovisionYieldsWhenDeleteSlotsAreHeld(t *testing.T) {
 
 	options := serverprovisioner.NewOptions()
 	options.MaxConcurrentDeletes = 1
-	require.NoError(t, options.SetDeleteSlots(t.Context(), 128))
+	options.SetConcurrency(t.Context(), 128)
 
 	release, ok := serverprovisioner.AcquireDeleteSlotForTest(options)
 	require.True(t, ok)
@@ -247,7 +259,7 @@ func TestDeprovisionReleasesTheSlotWhateverTheProviderReturns(t *testing.T) {
 
 			options := serverprovisioner.NewOptions()
 			options.MaxConcurrentDeletes = 1
-			require.NoError(t, options.SetDeleteSlots(t.Context(), 128))
+			options.SetConcurrency(t.Context(), 128)
 
 			ctrl := gomock.NewController(t)
 			server := testProvisionServer()
