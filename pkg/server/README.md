@@ -39,7 +39,12 @@ The raw router is wrapped in this order:
 
 The ordering has the same rationale as identity:
 
-- OpenTelemetry runs first so trace context exists before anything else
+- OpenTelemetry runs first so trace context exists before anything else. One
+  route resolver instance is handed to both tracing and route resolution, so
+  each request is resolved once; a second resolver built inline would silently
+  resolve every request twice. For what tracing does with the resolver, see
+  core's
+  [middleware README](https://github.com/nscaledev/uni-core/blob/main/pkg/server/middleware/README.md)
 - logging runs early so failures before deep handler logic are still captured
   with correlation context
 - request metrics run before route resolution, because the resolver answers

@@ -277,7 +277,7 @@ func TestGetSnapshotExpiration(t *testing.T) {
 
 				response := httptest.NewRecorder()
 				coreerrors.HandleError(response, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil), err)
-				require.JSONEq(t, `{"error":"not_found","error_description":"resource not found","trace_id":"00000000000000000000000000000000"}`, response.Body.String())
+				require.JSONEq(t, `{"error":"not_found","error_description":"resource not found"}`, response.Body.String())
 
 				return
 			}
@@ -501,7 +501,7 @@ func requireSnapshotNotFound(t *testing.T, err error) {
 	response := httptest.NewRecorder()
 	coreerrors.HandleError(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil), err)
 	require.Equal(t, http.StatusNotFound, response.Code)
-	require.JSONEq(t, `{"error":"not_found","error_description":"resource not found","trace_id":"00000000000000000000000000000000"}`, response.Body.String())
+	require.JSONEq(t, `{"error":"not_found","error_description":"resource not found"}`, response.Body.String())
 }
 
 func TestSnapshotReadsRequireSnapshotRead(t *testing.T) {

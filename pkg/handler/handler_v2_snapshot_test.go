@@ -182,11 +182,10 @@ func TestSnapshotHTTPCreateReturnsAcceptedPendingResource(t *testing.T) {
 func requireSnapshotHTTPNotFound(t *testing.T, body *coreapi.Error) {
 	t.Helper()
 
-	require.NotNil(t, body.TraceId)
+	// No span exists in these tests, so the error carries no trace ID.
 	require.Equal(t, &coreapi.Error{
 		Error:            coreapi.NotFound,
 		ErrorDescription: "resource not found",
-		TraceId:          body.TraceId,
 	}, body)
 }
 
@@ -732,11 +731,9 @@ func TestSnapshotHTTPInvalidStoredScopeReturnsServerError(t *testing.T) {
 			require.NoError(t, err)
 
 			for _, body := range []*coreapi.Error{createError, listError, readError, deleteError} {
-				require.NotNil(t, body.TraceId)
 				require.Equal(t, &coreapi.Error{
 					Error:            coreapi.ServerError,
 					ErrorDescription: "an internal error has occurred, please contact support",
-					TraceId:          body.TraceId,
 				}, body)
 			}
 
