@@ -373,34 +373,36 @@ func TestBulkDeleteLeavesWorkersForObservation(t *testing.T) {
 
 	queue.AddWithOpts(priorityqueue.AddOpts{Priority: ptr.To(handler.LowPriority)}, "observe")
 
-	observedDone := make(chan struct{})
-	results := runWorkers(ctx, queue, passes, core.MaxConcurrentReconciles, func(key string) {
-		if key == "observe" {
-			close(observedDone)
-		}
+	finished := make(chan struct{}, len(passes))
+	results := runWorkers(ctx, queue, passes, core.MaxConcurrentReconciles, func(string) {
+		finished <- struct{}{}
 	})
 
 	for range slots {
 		<-held
 	}
 
-	<-observedDone
+	// No held delete can return before the gate opens, so the first passes to
+	// finish are exactly the excess deletes and the observation. Wait for all
+	// of them before opening it: an excess delete still running then could
+	// take a slot a held delete frees.
+	for range excessDeletes + 1 {
+		<-finished
+	}
 
-	// Excess deletes may still be finishing on other workers; any that have
-	// finished yielded, and no held delete has returned.
 	snapshot := results.snapshot()
 	require.NoError(t, snapshot["observe"], "observation completes while every delete slot is held")
 
 	yielded, deleted := tallyDeletes(t, snapshot)
 	require.Zero(t, deleted, "no held delete has returned")
-	require.LessOrEqual(t, yielded, excessDeletes)
+	require.Equal(t, excessDeletes, yielded, "every delete past the cap yields")
 
 	close(gate)
 	shutdown()
 	results.wait()
 
 	yielded, deleted = tallyDeletes(t, results.snapshot())
-	require.Equal(t, excessDeletes, yielded, "every delete past the cap yields")
+	require.Equal(t, excessDeletes, yielded)
 	require.Equal(t, slots, deleted, "every delete in a slot completes")
 
 	for range slots {
