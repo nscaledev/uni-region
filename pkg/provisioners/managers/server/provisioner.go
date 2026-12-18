@@ -82,10 +82,35 @@ func (o *Options) SetMetrics(metrics *Metrics) {
 	o.metrics = metrics
 }
 
-// SetDeleteSlots sizes the delete cap.  Called by the controller factory once
-// flags are parsed.
-func (o *Options) SetDeleteSlots() {
-	o.deleteSlots = make(chan struct{}, max(o.MaxConcurrentDeletes, 1))
+// ErrInvalidConcurrency is returned when a worker or delete count is not positive.
+var ErrInvalidConcurrency = errors.New("invalid concurrency")
+
+// SetDeleteSlots validates the worker and delete counts and sizes the delete
+// cap.  Called by the controller factory once flags are parsed, so it sees
+// the values in force, extra flags included.  The two counts are independent:
+// neither is derived from or clamped to the other.
+func (o *Options) SetDeleteSlots(ctx context.Context, workers int) error {
+	if workers < 1 {
+		return fmt.Errorf("%w: --max-concurrency must be positive, got %d", ErrInvalidConcurrency, workers)
+	}
+
+	if o.MaxConcurrentDeletes < 1 {
+		return fmt.Errorf("%w: --server-max-concurrent-deletes must be positive, got %d", ErrInvalidConcurrency, o.MaxConcurrentDeletes)
+	}
+
+	log := log.FromContext(ctx)
+
+	log.Info("server controller concurrency", "workers", workers, "maxConcurrentDeletes", o.MaxConcurrentDeletes)
+
+	// A warning, not an error: on a small node --max-concurrency defaults to
+	// the CPU count, which can meet the default delete cap.
+	if o.MaxConcurrentDeletes >= workers {
+		log.Info("server delete cap leaves no worker for observation: --server-max-concurrent-deletes is not below --max-concurrency", "workers", workers, "maxConcurrentDeletes", o.MaxConcurrentDeletes)
+	}
+
+	o.deleteSlots = make(chan struct{}, o.MaxConcurrentDeletes)
+
+	return nil
 }
 
 // acquireDeleteSlot takes a delete slot without waiting, and returns its
@@ -281,38 +306,38 @@ func (p *Provisioner) clearConsumedResourceReferences(ctx context.Context, cli c
 }
 
 // clearResourceReferences removes reference from every listed resource, as
-// manager.ClearResourceReferences does, but retries a conflict on a fresh read
-// instead of yielding. A project's servers share its network and security
-// groups, so a bulk delete has every worker removing its reference from the
-// same object: a yield there loses the pass, and the next pass loses the race
-// again. A retry that runs out still yields.
+// manager.ClearResourceReferences does, but retries a conflict with backoff
+// instead of returning it at once. A project's servers share its network and
+// security groups, so a bulk delete has many servers releasing the same
+// object; a conflict returned from here yields the whole Deprovision pass,
+// whose retry repeats the provider checks before it reaches this again.
+//
+// manager.RemoveResourceReference reads from the cache, updates with
+// optimistic locking, treats a missing resource as released and turns a
+// conflict into provisioners.ErrYield, so only that is retried. A retry that
+// runs out yields as before.
 func clearResourceReferences(ctx context.Context, cli client.Client, resources client.ObjectList, options *client.ListOptions, reference string) error {
 	if err := cli.List(ctx, resources, options); err != nil {
 		return err
 	}
 
+	conflict := func(err error) bool {
+		return errors.Is(err, provisioners.ErrYield)
+	}
+
 	return meta.EachListItem(resources, func(item runtime.Object) error {
 		object, ok := item.(client.Object)
-		if !ok || !controllerutil.ContainsFinalizer(object, reference) {
+		if !ok {
+			return fmt.Errorf("%w: resource not a client object", coreerrors.ErrTypeConversion)
+		}
+
+		if !controllerutil.ContainsFinalizer(object, reference) {
 			return nil
 		}
 
-		err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-			if err := cli.Get(ctx, client.ObjectKeyFromObject(object), object); err != nil {
-				return client.IgnoreNotFound(err)
-			}
-
-			if !controllerutil.RemoveFinalizer(object, reference) {
-				return nil
-			}
-
-			return client.IgnoreNotFound(cli.Update(ctx, object))
+		return retry.OnError(retry.DefaultBackoff, conflict, func() error {
+			return manager.RemoveResourceReference(ctx, cli, object, client.ObjectKeyFromObject(object), reference)
 		})
-		if kerrors.IsConflict(err) {
-			return provisioners.ErrYield
-		}
-
-		return err
 	})
 }
 

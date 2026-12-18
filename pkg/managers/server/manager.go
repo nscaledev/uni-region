@@ -71,6 +71,11 @@ func (f *Factory) Options() coremanager.ControllerOptions {
 // OpenTelemetry up before calling this, and not before Options, which is why
 // the instruments are attached here rather than constructed with the options.
 func (f *Factory) Initialize(ctx context.Context, manager manager.Manager, options *options.Options) error {
+	// Before the provider cache, so a bad count fails fast.
+	if err := f.options.SetDeleteSlots(ctx, options.MaxConcurrentReconciles); err != nil {
+		return err
+	}
+
 	if err := f.ProvidersInit.Initialize(ctx, manager, options); err != nil {
 		return err
 	}
@@ -83,7 +88,6 @@ func (f *Factory) Initialize(ctx context.Context, manager manager.Manager, optio
 	}
 
 	f.options.SetMetrics(metrics)
-	f.options.SetDeleteSlots()
 
 	// The state gauge reads regions, which nothing else here watches.  Start
 	// their informer with the cache, so a scrape never waits for one to sync.

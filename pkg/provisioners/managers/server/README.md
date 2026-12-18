@@ -204,26 +204,42 @@ resumes the existing absence check/reset before gates can admit another attempt.
 
 ### Bulk deletes
 
-One controller serves every region, so a delete pass holds a worker that
-observation in all regions shares. Two measures keep a bulk delete in one
-project (INST-1821) from stalling the rest:
+One controller serves every region from one worker pool. In INST-1821 a bulk
+delete of about 1,080 servers in one project stalled server observation in
+every region. The evidence points to shared Nova reads dominating the slow
+passes. At 16:37 UTC 2,226 ordinary reconciles started while 464 passes that
+ended in Network conflicts still averaged 12.53 seconds. The overall average
+improved then only because the workload mix changed.
 
-- At most `--server-max-concurrent-deletes` delete passes run at once, 32 by
-  default: a quarter of the 128 workers prod ran in INST-1821. It is a fixed
-  number, not a share of `--max-concurrency`; with 32 workers or fewer it caps
-  nothing. The chart sets it with `serverController.maxConcurrentDeletes`, and
-  `--max-concurrency` with `serverController.maxConcurrency`. Unset, the latter
-  defaults to the node's CPU count, which is how prod reached 128: workers are
-  goroutines waiting on I/O, so the count bounds requests in flight, not CPU
-  use. A pass that finds every slot
-  held yields with reason `Deprovisioning` before it touches the cloud, so it
-  frees its worker at once. The slot is taken without waiting: a reconcile must
-  not block.
-- A project's servers all reference its network and security groups, so their
-  releases update the same objects at once. A conflict is retried on a fresh
-  read with backoff and keeps optimistic locking. Only a retry that runs out
-  yields, as `manager.ClearResourceReferences` does on any conflict. Without the
-  retry most workers lose the race, wait a yield interval, and lose it again.
+A delete pass is a Deprovision call: the provider's checks and DELETE, then the
+release of consumed-resource references. A Network or security group 409 in
+that release yields the whole pass. The 10 second requeue happens outside the
+worker, but the next pass repeats the provider checks before it reaches the
+release again. Two measures bound this:
+
+- At most `--server-max-concurrent-deletes` Deprovision calls run at once. It
+  limits concurrent Deprovision calls; it does not reserve workers for any
+  other stage. A pass that finds every slot held yields with reason
+  `Deprovisioning` before it looks up a provider or contacts the cloud. Core
+  still writes the Server's status for that yield. The slot is taken without
+  waiting, because a reconcile must not block, and it is released however the
+  pass ends.
+- A reference release that conflicts is retried with backoff before the pass
+  yields. Each attempt is Core's `manager.RemoveResourceReference`: a cached
+  read, an update with optimistic locking, and a missing resource counted as
+  released. Only the conflict it reports as `provisioners.ErrYield` is retried.
+  A retry that runs out yields as before.
+
+`--server-max-concurrent-deletes` and `--max-concurrency` are independent
+counts. Neither is derived from or clamped to the other, and both must be
+positive. The chart sets them with `serverController.maxConcurrentDeletes`,
+default 32, and `serverController.maxConcurrency`, unset by default. Unset,
+`--max-concurrency` is the node's CPU count. Workers are goroutines waiting on
+I/O, so that count bounds requests in flight, not CPU use. The production
+example is 128 workers and 32 delete slots. At startup the controller logs both
+counts as parsed, after any `extraFlags` override. When the delete cap is not
+below the worker count it logs that no worker is guaranteed for observation,
+but still starts, because on a small node the defaults can meet.
 
 The provider also spaces the DELETEs it re-sends while Nova deletes a server:
 see the OpenStack provider README.
