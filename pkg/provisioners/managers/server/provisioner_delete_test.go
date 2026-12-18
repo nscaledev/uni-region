@@ -93,7 +93,7 @@ func TestDeprovisionYieldsWhenDeleteSlotsAreHeld(t *testing.T) {
 
 	options := serverprovisioner.NewOptions()
 	options.MaxConcurrentDeletes = 1
-	options.SetDeleteSlots(128)
+	options.SetDeleteSlots()
 
 	release, ok := serverprovisioner.AcquireDeleteSlotForTest(options)
 	require.True(t, ok)
@@ -116,13 +116,13 @@ func TestDeprovisionYieldsWhenDeleteSlotsAreHeld(t *testing.T) {
 	release()
 }
 
-func TestDeleteSlotsDefaultToAQuarterOfWorkers(t *testing.T) {
+func TestDeleteSlotsDefaultTo32(t *testing.T) {
 	t.Parallel()
 
 	options := serverprovisioner.NewOptions()
-	options.SetDeleteSlots(8)
+	options.SetDeleteSlots()
 
-	for range 2 {
+	for range 32 {
 		_, ok := serverprovisioner.AcquireDeleteSlotForTest(options)
 		require.True(t, ok)
 	}

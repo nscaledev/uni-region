@@ -83,7 +83,7 @@ func (f *Factory) Initialize(ctx context.Context, manager manager.Manager, optio
 	}
 
 	f.options.SetMetrics(metrics)
-	f.options.SetDeleteSlots(options.MaxConcurrentReconciles)
+	f.options.SetDeleteSlots()
 
 	// The state gauge reads regions, which nothing else here watches.  Start
 	// their informer with the cache, so a scrape never waits for one to sync.

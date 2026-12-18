@@ -51,6 +51,7 @@ import (
 
 const (
 	defaultProviderCreateMaxAttempts = 3
+	defaultMaxConcurrentDeletes      = 32
 
 	eventReasonProviderCreateRetrying   = "ProviderCreateRetrying"
 	eventReasonProviderCreateRetryReady = "ProviderCreateRetryReady"
@@ -64,8 +65,7 @@ type Options struct {
 	ProviderCreateMaxAttempts int32
 	// RebuildOnUserData makes a user-data change rebuild the server.
 	RebuildOnUserData bool
-	// MaxConcurrentDeletes caps the delete passes in flight. Zero is a
-	// quarter of the controller's workers.
+	// MaxConcurrentDeletes caps the delete passes in flight.
 	MaxConcurrentDeletes int
 
 	// metrics are attached by the controller factory once the meter exists.
@@ -82,15 +82,10 @@ func (o *Options) SetMetrics(metrics *Metrics) {
 	o.metrics = metrics
 }
 
-// SetDeleteSlots sizes the delete cap from the controller's worker count,
-// which only the controller factory knows.
-func (o *Options) SetDeleteSlots(workers int) {
-	limit := o.MaxConcurrentDeletes
-	if limit < 1 {
-		limit = max(workers/4, 1)
-	}
-
-	o.deleteSlots = make(chan struct{}, limit)
+// SetDeleteSlots sizes the delete cap.  Called by the controller factory once
+// flags are parsed.
+func (o *Options) SetDeleteSlots() {
+	o.deleteSlots = make(chan struct{}, max(o.MaxConcurrentDeletes, 1))
 }
 
 // acquireDeleteSlot takes a delete slot without waiting, and returns its
@@ -112,6 +107,7 @@ func (o *Options) acquireDeleteSlot() (func(), bool) {
 func NewOptions() *Options {
 	return &Options{
 		ProviderCreateMaxAttempts: defaultProviderCreateMaxAttempts,
+		MaxConcurrentDeletes:      defaultMaxConcurrentDeletes,
 	}
 }
 
@@ -122,7 +118,7 @@ func (o *Options) AddFlags(f *pflag.FlagSet) {
 
 	f.Int32Var(&o.ProviderCreateMaxAttempts, "provider-create-max-attempts", o.ProviderCreateMaxAttempts, "Maximum provider server create attempts before surfacing an error")
 	f.BoolVar(&o.RebuildOnUserData, "server-user-data-rebuild", false, "Rebuild servers when their user data changes")
-	f.IntVar(&o.MaxConcurrentDeletes, "server-max-concurrent-deletes", 0, "Maximum server delete passes in flight, 0 for a quarter of --max-concurrency")
+	f.IntVar(&o.MaxConcurrentDeletes, "server-max-concurrent-deletes", defaultMaxConcurrentDeletes, "Maximum server delete passes in flight")
 }
 
 // Provisioner encapsulates control plane provisioning.

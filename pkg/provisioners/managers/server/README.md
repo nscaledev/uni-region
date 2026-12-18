@@ -208,8 +208,10 @@ One controller serves every region, so a delete pass holds a worker that
 observation in all regions shares. Two measures keep a bulk delete in one
 project (INST-1821) from stalling the rest:
 
-- At most `--server-max-concurrent-deletes` delete passes run at once. The
-  default, 0, is a quarter of `--max-concurrency`. A pass that finds every slot
+- At most `--server-max-concurrent-deletes` delete passes run at once, 32 by
+  default: a quarter of the 128 workers prod ran in INST-1821. It is a fixed
+  number, not a share of `--max-concurrency`, which defaults to the node's CPU
+  count; with 32 workers or fewer it caps nothing. A pass that finds every slot
   held yields with reason `Deprovisioning` before it touches the cloud, so it
   frees its worker at once. The slot is taken without waiting: a reconcile must
   not block.
