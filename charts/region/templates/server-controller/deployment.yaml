@@ -20,6 +20,8 @@ spec:
         args:
         {{- include "unikorn.core.flags" . | nindent 8 }}
         {{- include "unikorn.otlp.flags" . | nindent 8 }}
+        - --max-concurrency={{ .Values.serverController.maxConcurrency }}
+        - --server-max-concurrent-deletes={{ .Values.serverController.maxConcurrentDeletes }}
         {{- if .Values.serverController.userDataRebuild }}
         - --server-user-data-rebuild
         {{- end }}

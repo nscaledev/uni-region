@@ -204,6 +204,13 @@ serverController:
   # Server's current user data is recorded, as checked in the OpenStack
   # provider README's User-Data Record section.
   userDataRebuild: false
+  # Reconcile workers. Each is a goroutine waiting on the cloud or the API
+  # server, not a CPU, so this bounds the requests in flight. Unset, the
+  # controller would use the node's CPU count.
+  maxConcurrency: 128
+  # Maximum Server delete passes in flight, so deletes cannot hold every
+  # worker.
+  maxConcurrentDeletes: 32
   # Allows resource limits to be set.
   resources:
     limits:
