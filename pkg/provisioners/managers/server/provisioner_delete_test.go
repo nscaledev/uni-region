@@ -88,6 +88,43 @@ func TestClearResourceReferencesYieldsWhenConflictsPersist(t *testing.T) {
 	require.Equal(t, []string{"other", testReference}, network.Finalizers, "still held, for the next pass to release")
 }
 
+// TestClearResourceReferencesToleratesADeletedResource pins that a network
+// deleted between the list and the update counts as released.
+func TestClearResourceReferencesToleratesADeletedResource(t *testing.T) {
+	t.Parallel()
+
+	network := referencedNetwork()
+
+	deleted := interceptor.Funcs{
+		Update: func(_ context.Context, _ client.WithWatch, object client.Object, _ ...client.UpdateOption) error {
+			return kerrors.NewNotFound(schema.GroupResource{}, object.GetName())
+		},
+	}
+
+	cli := testProvisionClientWithInterceptor(t, deleted, network)
+
+	require.NoError(t, serverprovisioner.ClearResourceReferencesForTest(t.Context(), cli, &regionv1.NetworkList{}, &client.ListOptions{Namespace: "default"}, testReference))
+}
+
+func TestClearResourceReferencesSkipsUnreferencedResources(t *testing.T) {
+	t.Parallel()
+
+	network := referencedNetwork()
+	network.Finalizers = []string{"other"}
+
+	unexpected := interceptor.Funcs{
+		Update: func(_ context.Context, _ client.WithWatch, _ client.Object, _ ...client.UpdateOption) error {
+			t.Error("unexpected update of a resource this server does not reference")
+
+			return nil
+		},
+	}
+
+	cli := testProvisionClientWithInterceptor(t, unexpected, network)
+
+	require.NoError(t, serverprovisioner.ClearResourceReferencesForTest(t.Context(), cli, &regionv1.NetworkList{}, &client.ListOptions{Namespace: "default"}, testReference))
+}
+
 func TestDeprovisionYieldsWhenDeleteSlotsAreHeld(t *testing.T) {
 	t.Parallel()
 
