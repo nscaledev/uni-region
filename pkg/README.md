@@ -252,11 +252,14 @@ GC and restarts.
 
 The load-balancer controller polls too, and its scale was not measured: the
 figures above do not cover it. Its pass makes more calls in series than a
-server's: the load-balancer and floating-IP lookups, the listener list for
-orphan pruning, a pool lookup, listener lookup and member list per listener plus
-a monitor lookup per health-checked listener, then the pool list and a monitor
-list per pool for orphan pruning. One listener without a health check is eight
-calls. Its worker count follows the same rule: passes a second times latency
+server's: the load-balancer lookup, the floating-IP lookup by description and,
+when that finds none, by VIP port, the listener list for orphan pruning, a pool
+lookup, listener lookup and member list per listener plus a monitor lookup per
+health-checked listener, then the pool list and a monitor list per pool for
+orphan pruning. One listener without a health check is nine calls without a
+public IP and eight with one. During a resize the VIP-port lookup covers each
+of the load balancers involved, and the cut-over adds a delete per replaced
+load balancer. Its worker count follows the same rule: passes a second times latency
 times calls a pass.
 
 Most of the cost is decoding cloud lists. Reads are kept per project for up

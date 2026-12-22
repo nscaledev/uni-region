@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"testing"
 
 	"github.com/gophercloud/gophercloud/v2"
@@ -76,6 +77,7 @@ var (
 	errNeutronServerError = errors.New("500 Internal Server Error")
 	errNovaListFailed     = errors.New("503 Service Unavailable")
 	errOctaviaUnavailable = errors.New("503 Service Unavailable")
+	errOctaviaQuota       = errors.New("403 Forbidden: quota exceeded")
 )
 
 func mustConvertImage(t *testing.T, in *images.Image) *types.Image {
@@ -1039,6 +1041,29 @@ func withRequestedVIP(addr string) func(*regionv1.LoadBalancer) {
 	}
 }
 
+// withSize sets Spec.Size on a load balancer fixture.
+func withSize(size regionv1.LoadBalancerSize) func(*regionv1.LoadBalancer) {
+	return func(lb *regionv1.LoadBalancer) {
+		lb.Spec.Size = size
+	}
+}
+
+// loadBalancerSizesRegionFixture creates a region that maps every load
+// balancer size to a flavor named for it.
+func loadBalancerSizesRegionFixture() *regionv1.Region {
+	region := regionFixture()
+	region.Spec.Openstack.LoadBalancer = &regionv1.RegionOpenstackLoadBalancerSpec{
+		DefaultSize: regionv1.LoadBalancerSizeSmall,
+		Flavors: regionv1.LoadBalancerFlavors{
+			Small:  "small-flavor",
+			Medium: "medium-flavor",
+			Large:  "large-flavor",
+		},
+	}
+
+	return region
+}
+
 // withPublicIP enables Spec.PublicIP on a load balancer fixture.
 func withPublicIP() func(*regionv1.LoadBalancer) {
 	return func(lb *regionv1.LoadBalancer) {
@@ -1177,6 +1202,13 @@ func withVip(addr string) func(*loadbalancers.LoadBalancer) {
 	}
 }
 
+// withSizeTag tags the openstack load balancer with the size it was built at.
+func withSizeTag(size regionv1.LoadBalancerSize) func(*loadbalancers.LoadBalancer) {
+	return func(lb *loadbalancers.LoadBalancer) {
+		lb.Tags = []string{openstack.LoadBalancerSizeTag(size)}
+	}
+}
+
 // withVipPortID sets the openstack load balancer's VipPortID.
 func withVipPortID(id string) func(*loadbalancers.LoadBalancer) {
 	return func(lb *loadbalancers.LoadBalancer) {
@@ -1204,13 +1236,14 @@ func openstackLoadBalancerFixture(lb *regionv1.LoadBalancer, opts ...func(*loadb
 	return osLB
 }
 
-// expectNoFloatingIP records the default no-public-IP convergence —
-// GetFloatingIP returns ErrResourceNotFound on the VIP port and no
-// Create/Delete is invoked.
-func expectNoFloatingIP(t *testing.T, c *gomock.Controller, vipPortID string) *mock.MockNetworkingInterface {
+// expectNoFloatingIP records the default no-public-IP convergence — neither
+// the description nor the VIP port finds a floating IP and no Create/Delete is
+// invoked.
+func expectNoFloatingIP(t *testing.T, c *gomock.Controller, lb *regionv1.LoadBalancer, vipPortID string) *mock.MockNetworkingInterface {
 	t.Helper()
 
 	m := mock.NewMockNetworkingInterface(c)
+	m.EXPECT().ListFloatingIPsByDescription(t.Context(), openstack.LoadBalancerName(lb)).Return(nil, nil)
 	m.EXPECT().GetFloatingIP(t.Context(), vipPortID).Return(nil, coreerrors.ErrResourceNotFound)
 
 	return m
@@ -1937,7 +1970,7 @@ func TestReconcileFloatingIP(t *testing.T) {
 
 		networking := mock.NewMockFloatingIPInterface(c)
 		networking.EXPECT().GetFloatingIP(t.Context(), openstackServerPort.ID).Return(nil, coreerrors.ErrResourceNotFound)
-		networking.EXPECT().CreateFloatingIP(t.Context(), openstackServerPort.ID).Return(openstackFloatingIP, nil)
+		networking.EXPECT().CreateFloatingIP(t.Context(), openstackServerPort.ID, "").Return(openstackFloatingIP, nil)
 
 		p := openstack.NewTestProvider(client, regionFixture())
 
@@ -2014,6 +2047,15 @@ func TestReconcileFloatingIP(t *testing.T) {
 	})
 }
 
+// loadBalancerFloatingIPFixture builds a floating IP described as the load
+// balancer's, on the given port.
+func loadBalancerFloatingIPFixture(lb *regionv1.LoadBalancer, portID string) *floatingips.FloatingIP {
+	floatingip := openstackFloatingIPFixture(&ports.Port{ID: portID})
+	floatingip.Description = openstack.LoadBalancerName(lb)
+
+	return floatingip
+}
+
 // TestReconcileLoadBalancerFloatingIP exercises the floating-IP convergence on
 // the Octavia VIP port.
 func TestReconcileLoadBalancerFloatingIP(t *testing.T) {
@@ -2026,8 +2068,9 @@ func TestReconcileLoadBalancerFloatingIP(t *testing.T) {
 
 	network := loadBalancerNetworkFixture()
 	lb := loadBalancerFixture(network)
+	name := openstack.LoadBalancerName(lb)
 	vipPortID := string(uuid.NewUUID())
-	openstackFloatingIP := openstackFloatingIPFixture(&ports.Port{ID: vipPortID})
+	described := loadBalancerFloatingIPFixture(lb, vipPortID)
 
 	t.Run("ItDoesntExistAndDisabled", func(t *testing.T) {
 		t.Parallel()
@@ -2035,11 +2078,12 @@ func TestReconcileLoadBalancerFloatingIP(t *testing.T) {
 		lb := lb.DeepCopy()
 
 		networking := mock.NewMockFloatingIPInterface(c)
+		networking.EXPECT().ListFloatingIPsByDescription(t.Context(), name).Return(nil, nil)
 		networking.EXPECT().GetFloatingIP(t.Context(), vipPortID).Return(nil, coreerrors.ErrResourceNotFound)
 
 		p := openstack.NewTestProvider(client, regionFixture())
 
-		require.NoError(t, openstack.ReconcileLoadBalancerFloatingIP(t.Context(), p, networking, lb, vipPortID))
+		require.NoError(t, openstack.ReconcileLoadBalancerFloatingIP(t.Context(), p, networking, lb, vipPortID, []string{vipPortID}))
 		require.Nil(t, lb.Status.PublicIP)
 	})
 
@@ -2050,14 +2094,15 @@ func TestReconcileLoadBalancerFloatingIP(t *testing.T) {
 		lb.Spec.PublicIP = true
 
 		networking := mock.NewMockFloatingIPInterface(c)
+		networking.EXPECT().ListFloatingIPsByDescription(t.Context(), name).Return(nil, nil)
 		networking.EXPECT().GetFloatingIP(t.Context(), vipPortID).Return(nil, coreerrors.ErrResourceNotFound)
-		networking.EXPECT().CreateFloatingIP(t.Context(), vipPortID).Return(openstackFloatingIP, nil)
+		networking.EXPECT().CreateFloatingIP(t.Context(), vipPortID, name).Return(described, nil)
 
 		p := openstack.NewTestProvider(client, regionFixture())
 
-		require.NoError(t, openstack.ReconcileLoadBalancerFloatingIP(t.Context(), p, networking, lb, vipPortID))
+		require.NoError(t, openstack.ReconcileLoadBalancerFloatingIP(t.Context(), p, networking, lb, vipPortID, []string{vipPortID}))
 		require.NotNil(t, lb.Status.PublicIP)
-		require.Equal(t, openstackFloatingIP.FloatingIP, lb.Status.PublicIP.String())
+		require.Equal(t, described.FloatingIP, lb.Status.PublicIP.String())
 	})
 
 	t.Run("ItExistsAndEnabled", func(t *testing.T) {
@@ -2067,13 +2112,54 @@ func TestReconcileLoadBalancerFloatingIP(t *testing.T) {
 		lb.Spec.PublicIP = true
 
 		networking := mock.NewMockFloatingIPInterface(c)
-		networking.EXPECT().GetFloatingIP(t.Context(), vipPortID).Return(openstackFloatingIP, nil)
+		networking.EXPECT().ListFloatingIPsByDescription(t.Context(), name).Return([]floatingips.FloatingIP{*described}, nil)
 
 		p := openstack.NewTestProvider(client, regionFixture())
 
-		require.NoError(t, openstack.ReconcileLoadBalancerFloatingIP(t.Context(), p, networking, lb, vipPortID))
+		require.NoError(t, openstack.ReconcileLoadBalancerFloatingIP(t.Context(), p, networking, lb, vipPortID, []string{vipPortID}))
 		require.NotNil(t, lb.Status.PublicIP)
-		require.Equal(t, openstackFloatingIP.FloatingIP, lb.Status.PublicIP.String())
+		require.Equal(t, described.FloatingIP, lb.Status.PublicIP.String())
+	})
+
+	// A floating IP created before descriptions were set is found by its port
+	// and described, so it can later be found without the port.
+	t.Run("ItAdoptsALegacyFloatingIP", func(t *testing.T) {
+		t.Parallel()
+
+		lb := lb.DeepCopy()
+		lb.Spec.PublicIP = true
+
+		legacy := openstackFloatingIPFixture(&ports.Port{ID: vipPortID})
+
+		networking := mock.NewMockFloatingIPInterface(c)
+		networking.EXPECT().ListFloatingIPsByDescription(t.Context(), name).Return(nil, nil)
+		networking.EXPECT().GetFloatingIP(t.Context(), vipPortID).Return(legacy, nil)
+		networking.EXPECT().UpdateFloatingIP(t.Context(), legacy.ID, vipPortID, name).Return(described, nil)
+
+		p := openstack.NewTestProvider(client, regionFixture())
+
+		require.NoError(t, openstack.ReconcileLoadBalancerFloatingIP(t.Context(), p, networking, lb, vipPortID, []string{vipPortID}))
+		require.NotNil(t, lb.Status.PublicIP)
+		require.Equal(t, described.FloatingIP, lb.Status.PublicIP.String())
+	})
+
+	t.Run("ItMovesAFloatingIPOnAnotherPort", func(t *testing.T) {
+		t.Parallel()
+
+		lb := lb.DeepCopy()
+		lb.Spec.PublicIP = true
+
+		elsewhere := loadBalancerFloatingIPFixture(lb, string(uuid.NewUUID()))
+
+		networking := mock.NewMockFloatingIPInterface(c)
+		networking.EXPECT().ListFloatingIPsByDescription(t.Context(), name).Return([]floatingips.FloatingIP{*elsewhere}, nil)
+		networking.EXPECT().UpdateFloatingIP(t.Context(), elsewhere.ID, vipPortID, name).Return(described, nil)
+
+		p := openstack.NewTestProvider(client, regionFixture())
+
+		require.NoError(t, openstack.ReconcileLoadBalancerFloatingIP(t.Context(), p, networking, lb, vipPortID, []string{vipPortID}))
+		require.NotNil(t, lb.Status.PublicIP)
+		require.Equal(t, described.FloatingIP, lb.Status.PublicIP.String())
 	})
 
 	t.Run("ItExistsAndDisabled", func(t *testing.T) {
@@ -2083,27 +2169,44 @@ func TestReconcileLoadBalancerFloatingIP(t *testing.T) {
 		lb.Status.PublicIP = &corev1.IPv4Address{IP: net.ParseIP("99.88.77.66").To4()}
 
 		networking := mock.NewMockFloatingIPInterface(c)
-		networking.EXPECT().GetFloatingIP(t.Context(), vipPortID).Return(openstackFloatingIP, nil)
-		networking.EXPECT().DeleteFloatingIP(t.Context(), openstackFloatingIP.ID).Return(nil)
+		networking.EXPECT().ListFloatingIPsByDescription(t.Context(), name).Return([]floatingips.FloatingIP{*described}, nil)
+		networking.EXPECT().DeleteFloatingIP(t.Context(), described.ID).Return(nil)
 
 		p := openstack.NewTestProvider(client, regionFixture())
 
-		require.NoError(t, openstack.ReconcileLoadBalancerFloatingIP(t.Context(), p, networking, lb, vipPortID))
+		require.NoError(t, openstack.ReconcileLoadBalancerFloatingIP(t.Context(), p, networking, lb, vipPortID, []string{vipPortID}))
 		require.Nil(t, lb.Status.PublicIP)
 	})
 
-	t.Run("ItErrorsOnAmbiguousLiveState", func(t *testing.T) {
+	t.Run("ItErrorsOnAmbiguousDescription", func(t *testing.T) {
 		t.Parallel()
 
 		lb := lb.DeepCopy()
 		lb.Spec.PublicIP = true
 
 		networking := mock.NewMockFloatingIPInterface(c)
+		networking.EXPECT().ListFloatingIPsByDescription(t.Context(), name).Return([]floatingips.FloatingIP{*described, *loadBalancerFloatingIPFixture(lb, vipPortID)}, nil)
+
+		p := openstack.NewTestProvider(client, regionFixture())
+
+		err := openstack.ReconcileLoadBalancerFloatingIP(t.Context(), p, networking, lb, vipPortID, []string{vipPortID})
+		require.ErrorIs(t, err, coreerrors.ErrConsistency)
+		require.Nil(t, lb.Status.PublicIP)
+	})
+
+	t.Run("ItErrorsOnAmbiguousPort", func(t *testing.T) {
+		t.Parallel()
+
+		lb := lb.DeepCopy()
+		lb.Spec.PublicIP = true
+
+		networking := mock.NewMockFloatingIPInterface(c)
+		networking.EXPECT().ListFloatingIPsByDescription(t.Context(), name).Return(nil, nil)
 		networking.EXPECT().GetFloatingIP(t.Context(), vipPortID).Return(nil, coreerrors.ErrConsistency)
 
 		p := openstack.NewTestProvider(client, regionFixture())
 
-		err := openstack.ReconcileLoadBalancerFloatingIP(t.Context(), p, networking, lb, vipPortID)
+		err := openstack.ReconcileLoadBalancerFloatingIP(t.Context(), p, networking, lb, vipPortID, []string{vipPortID})
 		require.ErrorIs(t, err, coreerrors.ErrConsistency)
 		require.Nil(t, lb.Status.PublicIP)
 	})
@@ -2117,62 +2220,35 @@ func TestReconcileLoadBalancerFloatingIP(t *testing.T) {
 		lb.Status.PublicIP = publicIP.DeepCopy()
 
 		networking := mock.NewMockFloatingIPInterface(c)
-		networking.EXPECT().GetFloatingIP(t.Context(), vipPortID).Return(nil, coreerrors.ErrConsistency)
+		networking.EXPECT().ListFloatingIPsByDescription(t.Context(), name).Return(nil, errNeutronServerError)
 
 		p := openstack.NewTestProvider(client, regionFixture())
 
-		err := openstack.ReconcileLoadBalancerFloatingIP(t.Context(), p, networking, lb, vipPortID)
-		require.ErrorIs(t, err, coreerrors.ErrConsistency)
+		err := openstack.ReconcileLoadBalancerFloatingIP(t.Context(), p, networking, lb, vipPortID, []string{vipPortID})
+		require.ErrorIs(t, err, errNeutronServerError)
 		require.Equal(t, publicIP, lb.Status.PublicIP)
 	})
 
-	t.Run("ItErrorsOnEmptyFloatingIPField", func(t *testing.T) {
-		t.Parallel()
+	for _, address := range []string{"", "not-an-ip", "2001:db8::1"} {
+		t.Run("ItErrorsOnFloatingIP/"+address, func(t *testing.T) {
+			t.Parallel()
 
-		lb := lb.DeepCopy()
-		lb.Spec.PublicIP = true
+			lb := lb.DeepCopy()
+			lb.Spec.PublicIP = true
 
-		networking := mock.NewMockFloatingIPInterface(c)
-		networking.EXPECT().GetFloatingIP(t.Context(), vipPortID).Return(&floatingips.FloatingIP{ID: string(uuid.NewUUID()), FloatingIP: ""}, nil)
+			floatingip := loadBalancerFloatingIPFixture(lb, vipPortID)
+			floatingip.FloatingIP = address
 
-		p := openstack.NewTestProvider(client, regionFixture())
+			networking := mock.NewMockFloatingIPInterface(c)
+			networking.EXPECT().ListFloatingIPsByDescription(t.Context(), name).Return([]floatingips.FloatingIP{*floatingip}, nil)
 
-		err := openstack.ReconcileLoadBalancerFloatingIP(t.Context(), p, networking, lb, vipPortID)
-		require.ErrorIs(t, err, coreerrors.ErrConsistency)
-		require.Nil(t, lb.Status.PublicIP)
-	})
+			p := openstack.NewTestProvider(client, regionFixture())
 
-	t.Run("ItErrorsOnMalformedFloatingIP", func(t *testing.T) {
-		t.Parallel()
-
-		lb := lb.DeepCopy()
-		lb.Spec.PublicIP = true
-
-		networking := mock.NewMockFloatingIPInterface(c)
-		networking.EXPECT().GetFloatingIP(t.Context(), vipPortID).Return(&floatingips.FloatingIP{ID: string(uuid.NewUUID()), FloatingIP: "not-an-ip"}, nil)
-
-		p := openstack.NewTestProvider(client, regionFixture())
-
-		err := openstack.ReconcileLoadBalancerFloatingIP(t.Context(), p, networking, lb, vipPortID)
-		require.ErrorIs(t, err, coreerrors.ErrConsistency)
-		require.Nil(t, lb.Status.PublicIP)
-	})
-
-	t.Run("ItErrorsOnIPv6FloatingIP", func(t *testing.T) {
-		t.Parallel()
-
-		lb := lb.DeepCopy()
-		lb.Spec.PublicIP = true
-
-		networking := mock.NewMockFloatingIPInterface(c)
-		networking.EXPECT().GetFloatingIP(t.Context(), vipPortID).Return(&floatingips.FloatingIP{ID: string(uuid.NewUUID()), FloatingIP: "2001:db8::1"}, nil)
-
-		p := openstack.NewTestProvider(client, regionFixture())
-
-		err := openstack.ReconcileLoadBalancerFloatingIP(t.Context(), p, networking, lb, vipPortID)
-		require.ErrorIs(t, err, coreerrors.ErrConsistency)
-		require.Nil(t, lb.Status.PublicIP)
-	})
+			err := openstack.ReconcileLoadBalancerFloatingIP(t.Context(), p, networking, lb, vipPortID, []string{vipPortID})
+			require.ErrorIs(t, err, coreerrors.ErrConsistency)
+			require.Nil(t, lb.Status.PublicIP)
+		})
+	}
 }
 
 func TestReconcileVolume(t *testing.T) {
@@ -3170,20 +3246,56 @@ func TestReconcileLoadBalancer(t *testing.T) {
 
 		osLB := openstackLoadBalancerFixture(lb)
 
-		expectedOpts := openstack.BuildLoadBalancerCreateOpts(lb, *network.Status.Openstack.SubnetID)
+		expectedOpts, err := openstack.BuildLoadBalancerCreateOpts(regionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.NoError(t, err)
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(nil, coreerrors.ErrResourceNotFound)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return(nil, nil)
 		lbClient.EXPECT().CreateLoadBalancer(t.Context(), expectedOpts).Return(osLB, nil)
 
 		client := getClient(t, []client.Object{network})
 		p := openstack.NewTestProvider(client, regionFixture())
 
-		got, err := openstack.ReconcileLoadBalancer(t.Context(), p, lbClient, lb, *network.Status.Openstack.SubnetID)
+		got, _, err := openstack.ReconcileLoadBalancer(t.Context(), p, lbClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.NoError(t, err)
 		require.Equal(t, osLB.ID, got.ID)
 		require.NotNil(t, lb.Status.VIPAddress)
 		require.Equal(t, osLB.VipAddress, lb.Status.VIPAddress.String())
+	})
+
+	t.Run("ItCreatesASizedLoadBalancer", func(t *testing.T) {
+		t.Parallel()
+
+		network := loadBalancerNetworkFixture()
+		lb := loadBalancerFixture(network, withSize(regionv1.LoadBalancerSizeLarge))
+
+		osLB := openstackLoadBalancerFixture(lb)
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return(nil, nil)
+		lbClient.EXPECT().CreateLoadBalancer(t.Context(), gomock.Cond(func(opts loadbalancers.CreateOpts) bool {
+			return opts.FlavorID == "large-flavor" && slices.Equal(opts.Tags, []string{"size=large"})
+		})).Return(osLB, nil)
+
+		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
+
+		_, _, err := openstack.ReconcileLoadBalancer(t.Context(), p, lbClient, loadBalancerSizesRegionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.NoError(t, err)
+	})
+
+	t.Run("ItCannotCreateASizeTheRegionDoesNotConfigure", func(t *testing.T) {
+		t.Parallel()
+
+		network := loadBalancerNetworkFixture()
+		lb := loadBalancerFixture(network, withSize(regionv1.LoadBalancerSizeSmall))
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return(nil, nil)
+
+		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
+
+		_, _, err := openstack.ReconcileLoadBalancer(t.Context(), p, lbClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.ErrorIs(t, err, coreerrors.ErrConsistency)
 	})
 
 	t.Run("ItIsAlreadyCorrect", func(t *testing.T) {
@@ -3195,12 +3307,12 @@ func TestReconcileLoadBalancer(t *testing.T) {
 		osLB := openstackLoadBalancerFixture(lb)
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 
 		client := getClient(t, []client.Object{network})
 		p := openstack.NewTestProvider(client, regionFixture())
 
-		got, err := openstack.ReconcileLoadBalancer(t.Context(), p, lbClient, lb, *network.Status.Openstack.SubnetID)
+		got, _, err := openstack.ReconcileLoadBalancer(t.Context(), p, lbClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.NoError(t, err)
 		require.Equal(t, osLB.ID, got.ID)
 		require.Equal(t, "ACTIVE", got.ProvisioningStatus)
@@ -3217,12 +3329,12 @@ func TestReconcileLoadBalancer(t *testing.T) {
 		osLB := openstackLoadBalancerFixture(lb, withProvisioningStatus("PENDING_UPDATE"))
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 
 		client := getClient(t, []client.Object{network})
 		p := openstack.NewTestProvider(client, regionFixture())
 
-		got, err := openstack.ReconcileLoadBalancer(t.Context(), p, lbClient, lb, *network.Status.Openstack.SubnetID)
+		got, _, err := openstack.ReconcileLoadBalancer(t.Context(), p, lbClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.NoError(t, err)
 		require.Equal(t, "PENDING_UPDATE", got.ProvisioningStatus)
 		require.NotNil(t, lb.Status.VIPAddress)
@@ -3238,12 +3350,12 @@ func TestReconcileLoadBalancer(t *testing.T) {
 		osLB := openstackLoadBalancerFixture(lb, withVip("10.0.0.7"))
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 
 		client := getClient(t, []client.Object{network})
 		p := openstack.NewTestProvider(client, regionFixture())
 
-		_, err := openstack.ReconcileLoadBalancer(t.Context(), p, lbClient, lb, *network.Status.Openstack.SubnetID)
+		_, _, err := openstack.ReconcileLoadBalancer(t.Context(), p, lbClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, coreerrors.ErrConsistency)
 		require.NotNil(t, lb.Status.VIPAddress)
 		require.Equal(t, "10.0.0.7", lb.Status.VIPAddress.String())
@@ -3259,11 +3371,14 @@ func TestBuildLoadBalancerCreateOpts(t *testing.T) {
 		network := loadBalancerNetworkFixture()
 		lb := loadBalancerFixture(network)
 
-		opts := openstack.BuildLoadBalancerCreateOpts(lb, *network.Status.Openstack.SubnetID)
+		opts, err := openstack.BuildLoadBalancerCreateOpts(regionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.NoError(t, err)
 
 		require.Equal(t, openstack.LoadBalancerName(lb), opts.Name)
 		require.Equal(t, *network.Status.Openstack.SubnetID, opts.VipSubnetID)
 		require.Empty(t, opts.VipAddress)
+		require.Empty(t, opts.FlavorID)
+		require.Empty(t, opts.Tags)
 		require.Len(t, opts.Listeners, 1)
 
 		listener := opts.Listeners[0]
@@ -3286,13 +3401,38 @@ func TestBuildLoadBalancerCreateOpts(t *testing.T) {
 		require.Nil(t, listener.DefaultPool.Monitor)
 	})
 
+	t.Run("WithSize", func(t *testing.T) {
+		t.Parallel()
+
+		network := loadBalancerNetworkFixture()
+		lb := loadBalancerFixture(network, withSize(regionv1.LoadBalancerSizeMedium))
+
+		opts, err := openstack.BuildLoadBalancerCreateOpts(loadBalancerSizesRegionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.NoError(t, err)
+		require.Equal(t, "medium-flavor", opts.FlavorID)
+		require.Equal(t, []string{"size=medium"}, opts.Tags)
+	})
+
+	// Only reachable if the region's sizes were removed after the load
+	// balancer was given one.
+	t.Run("WithSizeTheRegionDoesNotConfigure", func(t *testing.T) {
+		t.Parallel()
+
+		network := loadBalancerNetworkFixture()
+		lb := loadBalancerFixture(network, withSize(regionv1.LoadBalancerSizeSmall))
+
+		_, err := openstack.BuildLoadBalancerCreateOpts(regionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.ErrorIs(t, err, coreerrors.ErrConsistency)
+	})
+
 	t.Run("WithRequestedVIP", func(t *testing.T) {
 		t.Parallel()
 
 		network := loadBalancerNetworkFixture()
 		lb := loadBalancerFixture(network, withRequestedVIP("10.0.0.42"))
 
-		opts := openstack.BuildLoadBalancerCreateOpts(lb, *network.Status.Openstack.SubnetID)
+		opts, err := openstack.BuildLoadBalancerCreateOpts(regionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.NoError(t, err)
 		require.Equal(t, "10.0.0.42", opts.VipAddress)
 	})
 
@@ -3308,7 +3448,8 @@ func TestBuildLoadBalancerCreateOpts(t *testing.T) {
 			),
 		}
 
-		opts := openstack.BuildLoadBalancerCreateOpts(lb, *network.Status.Openstack.SubnetID)
+		opts, err := openstack.BuildLoadBalancerCreateOpts(regionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.NoError(t, err)
 		require.Len(t, opts.Listeners, 1)
 		require.Equal(t, pools.ProtocolPROXYV2, opts.Listeners[0].DefaultPool.Protocol)
 	})
@@ -3325,7 +3466,8 @@ func TestBuildLoadBalancerCreateOpts(t *testing.T) {
 			),
 		}
 
-		opts := openstack.BuildLoadBalancerCreateOpts(lb, *network.Status.Openstack.SubnetID)
+		opts, err := openstack.BuildLoadBalancerCreateOpts(regionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.NoError(t, err)
 		require.NotNil(t, opts.Listeners[0].DefaultPool.Monitor)
 
 		monitorOpts, ok := opts.Listeners[0].DefaultPool.Monitor.(monitors.CreateOpts)
@@ -3349,7 +3491,8 @@ func TestBuildLoadBalancerCreateOpts(t *testing.T) {
 			),
 		}
 
-		opts := openstack.BuildLoadBalancerCreateOpts(lb, *network.Status.Openstack.SubnetID)
+		opts, err := openstack.BuildLoadBalancerCreateOpts(regionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.NoError(t, err)
 		require.Equal(t, ptr.To(60000), opts.Listeners[0].TimeoutClientData)
 		require.Equal(t, ptr.To(60000), opts.Listeners[0].TimeoutMemberData)
 	})
@@ -3368,7 +3511,8 @@ func TestBuildLoadBalancerCreateOpts(t *testing.T) {
 			),
 		}
 
-		opts := openstack.BuildLoadBalancerCreateOpts(lb, *network.Status.Openstack.SubnetID)
+		opts, err := openstack.BuildLoadBalancerCreateOpts(regionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.NoError(t, err)
 		require.Len(t, opts.Listeners, 2)
 		require.Equal(t, listeners.ProtocolTCP, opts.Listeners[0].Protocol)
 		require.Equal(t, listeners.ProtocolUDP, opts.Listeners[1].Protocol)
@@ -3386,7 +3530,8 @@ func TestBuildLoadBalancerCreateOpts(t *testing.T) {
 			),
 		}
 
-		opts := openstack.BuildLoadBalancerCreateOpts(lb, *network.Status.Openstack.SubnetID)
+		opts, err := openstack.BuildLoadBalancerCreateOpts(regionFixture(), lb, *network.Status.Openstack.SubnetID)
+		require.NoError(t, err)
 		require.Len(t, opts.Listeners, 1)
 		require.Nil(t, opts.Listeners[0].TimeoutClientData)
 		require.Nil(t, opts.Listeners[0].TimeoutMemberData)
@@ -4175,11 +4320,11 @@ func TestCreateLoadBalancer(t *testing.T) {
 		osLB := openstackLoadBalancerFixture(lb, withVip(""))
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, nil, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, expectNoFloatingIP(t, c, lb, osLB.VipPortID), regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, coreerrors.ErrConsistency)
 	})
 
@@ -4192,11 +4337,11 @@ func TestCreateLoadBalancer(t *testing.T) {
 		osLB := openstackLoadBalancerFixture(lb, withVip("not-an-ip"))
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, nil, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, expectNoFloatingIP(t, c, lb, osLB.VipPortID), regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, coreerrors.ErrConsistency)
 	})
 
@@ -4209,11 +4354,11 @@ func TestCreateLoadBalancer(t *testing.T) {
 		osLB := openstackLoadBalancerFixture(lb, withProvisioningStatus("PENDING_UPDATE"))
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, nil, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, expectNoFloatingIP(t, c, lb, osLB.VipPortID), regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, provisioners.ErrYield)
 	})
 
@@ -4226,11 +4371,11 @@ func TestCreateLoadBalancer(t *testing.T) {
 		osLB := openstackLoadBalancerFixture(lb, withProvisioningStatus("ERROR"))
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, nil, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, expectNoFloatingIP(t, c, lb, osLB.VipPortID), regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, coreerrors.ErrConsistency)
 	})
 
@@ -4250,7 +4395,7 @@ func TestCreateLoadBalancer(t *testing.T) {
 		osListener.DefaultPoolID = osPool.ID
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 		lbClient.EXPECT().ListListeners(t.Context(), osLB.ID, "").Return([]listeners.Listener{*osListener}, nil)
 		lbClient.EXPECT().GetPool(t.Context(), osLB.ID, loadBalancerMatcher(lb), listenerCRDMatcher("http")).Return(osPool, nil)
 		lbClient.EXPECT().GetListener(t.Context(), osLB.ID, loadBalancerMatcher(lb), listenerCRDMatcher("http")).Return(osListener, nil)
@@ -4258,11 +4403,11 @@ func TestCreateLoadBalancer(t *testing.T) {
 		lbClient.EXPECT().ListPools(t.Context(), osLB.ID, "").Return([]pools.Pool{*osPool}, nil)
 		lbClient.EXPECT().ListMonitors(t.Context(), osPool.ID, "").Return(nil, nil)
 
-		networkClient := expectNoFloatingIP(t, c, osLB.VipPortID)
+		networkClient := expectNoFloatingIP(t, c, lb, osLB.VipPortID)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.NoError(t, err)
 	})
 
@@ -4283,7 +4428,7 @@ func TestCreateLoadBalancer(t *testing.T) {
 		}
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 		lbClient.EXPECT().ListListeners(t.Context(), osLB.ID, "").Return([]listeners.Listener{*osListener}, nil)
 		lbClient.EXPECT().GetPool(t.Context(), osLB.ID, loadBalancerMatcher(lb), listenerCRDMatcher("http")).Return(osPool, nil)
 		lbClient.EXPECT().GetListener(t.Context(), osLB.ID, loadBalancerMatcher(lb), listenerCRDMatcher("http")).Return(osListener, nil)
@@ -4292,11 +4437,11 @@ func TestCreateLoadBalancer(t *testing.T) {
 		}, nil)
 		lbClient.EXPECT().BatchUpdateMembers(t.Context(), osPool.ID, expectedPayload).Return(nil)
 
-		networkClient := expectNoFloatingIP(t, c, osLB.VipPortID)
+		networkClient := expectNoFloatingIP(t, c, lb, osLB.VipPortID)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, provisioners.ErrYield)
 	})
 
@@ -4315,16 +4460,16 @@ func TestCreateLoadBalancer(t *testing.T) {
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
 		gomock.InOrder(
-			lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil),
+			lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil),
 			lbClient.EXPECT().ListListeners(t.Context(), osLB.ID, "").Return([]listeners.Listener{oldListener}, nil),
 			lbClient.EXPECT().DeleteListener(t.Context(), oldListener.ID).Return(nil),
 		)
 
-		networkClient := expectNoFloatingIP(t, c, osLB.VipPortID)
+		networkClient := expectNoFloatingIP(t, c, lb, osLB.VipPortID)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, provisioners.ErrYield)
 	})
 
@@ -4352,16 +4497,16 @@ func TestCreateLoadBalancer(t *testing.T) {
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
 		gomock.InOrder(
-			lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil),
+			lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil),
 			lbClient.EXPECT().ListListeners(t.Context(), osLB.ID, "").Return([]listeners.Listener{oldListener}, nil),
 			lbClient.EXPECT().DeleteListener(t.Context(), oldListener.ID).Return(nil),
 		)
 
-		networkClient := expectNoFloatingIP(t, c, osLB.VipPortID)
+		networkClient := expectNoFloatingIP(t, c, lb, osLB.VipPortID)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, provisioners.ErrYield)
 	})
 
@@ -4383,7 +4528,7 @@ func TestCreateLoadBalancer(t *testing.T) {
 		}
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 		lbClient.EXPECT().ListListeners(t.Context(), osLB.ID, "").Return([]listeners.Listener{*osListener}, nil)
 		lbClient.EXPECT().GetPool(t.Context(), osLB.ID, loadBalancerMatcher(lb), listenerCRDMatcher("http")).Return(osPool, nil)
 		lbClient.EXPECT().GetListener(t.Context(), osLB.ID, loadBalancerMatcher(lb), listenerCRDMatcher("http")).Return(osListener, nil)
@@ -4393,11 +4538,11 @@ func TestCreateLoadBalancer(t *testing.T) {
 		lbClient.EXPECT().ListPools(t.Context(), osLB.ID, "").Return([]pools.Pool{*osPool, oldPool}, nil)
 		lbClient.EXPECT().DeletePool(t.Context(), oldPool.ID).Return(nil)
 
-		networkClient := expectNoFloatingIP(t, c, osLB.VipPortID)
+		networkClient := expectNoFloatingIP(t, c, lb, osLB.VipPortID)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, provisioners.ErrYield)
 	})
 
@@ -4420,16 +4565,16 @@ func TestCreateLoadBalancer(t *testing.T) {
 		updatedPool.LBMethod = string(pools.LBMethodRoundRobin)
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 		lbClient.EXPECT().ListListeners(t.Context(), osLB.ID, "").Return([]listeners.Listener{*osListener}, nil)
 		lbClient.EXPECT().GetPool(t.Context(), osLB.ID, loadBalancerMatcher(lb), listenerCRDMatcher("http")).Return(osPool, nil)
 		lbClient.EXPECT().UpdatePool(t.Context(), osPool.ID, pools.UpdateOpts{LBMethod: pools.LBMethodRoundRobin}).Return(&updatedPool, nil)
 
-		networkClient := expectNoFloatingIP(t, c, osLB.VipPortID)
+		networkClient := expectNoFloatingIP(t, c, lb, osLB.VipPortID)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, provisioners.ErrYield)
 	})
 
@@ -4446,7 +4591,7 @@ func TestCreateLoadBalancer(t *testing.T) {
 		osListener.DefaultPoolID = osPool.ID
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 		lbClient.EXPECT().ListListeners(t.Context(), osLB.ID, "").Return([]listeners.Listener{*osListener}, nil)
 		lbClient.EXPECT().GetPool(t.Context(), osLB.ID, loadBalancerMatcher(lb), listenerCRDMatcher("http")).Return(osPool, nil)
 		lbClient.EXPECT().GetListener(t.Context(), osLB.ID, loadBalancerMatcher(lb), listenerCRDMatcher("http")).Return(osListener, nil)
@@ -4456,11 +4601,11 @@ func TestCreateLoadBalancer(t *testing.T) {
 		lbClient.EXPECT().ListPools(t.Context(), osLB.ID, "").Return([]pools.Pool{*osPool}, nil)
 		lbClient.EXPECT().ListMonitors(t.Context(), osPool.ID, "").Return(nil, nil)
 
-		networkClient := expectNoFloatingIP(t, c, osLB.VipPortID)
+		networkClient := expectNoFloatingIP(t, c, lb, osLB.VipPortID)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.NoError(t, err)
 	})
 
@@ -4482,7 +4627,7 @@ func TestCreateLoadBalancer(t *testing.T) {
 		openstackFloatingIP := openstackFloatingIPFixture(&ports.Port{ID: osLB.VipPortID})
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 		lbClient.EXPECT().ListListeners(t.Context(), osLB.ID, "").Return([]listeners.Listener{*osListener}, nil)
 		lbClient.EXPECT().GetPool(t.Context(), osLB.ID, loadBalancerMatcher(lb), listenerCRDMatcher("http")).Return(osPool, nil)
 		lbClient.EXPECT().GetListener(t.Context(), osLB.ID, loadBalancerMatcher(lb), listenerCRDMatcher("http")).Return(osListener, nil)
@@ -4490,13 +4635,12 @@ func TestCreateLoadBalancer(t *testing.T) {
 		lbClient.EXPECT().ListPools(t.Context(), osLB.ID, "").Return([]pools.Pool{*osPool}, nil)
 		lbClient.EXPECT().ListMonitors(t.Context(), osPool.ID, "").Return(nil, nil)
 
-		networkClient := mock.NewMockNetworkingInterface(c)
-		networkClient.EXPECT().GetFloatingIP(t.Context(), osLB.VipPortID).Return(nil, coreerrors.ErrResourceNotFound)
-		networkClient.EXPECT().CreateFloatingIP(t.Context(), osLB.VipPortID).Return(openstackFloatingIP, nil)
+		networkClient := expectNoFloatingIP(t, c, lb, osLB.VipPortID)
+		networkClient.EXPECT().CreateFloatingIP(t.Context(), osLB.VipPortID, openstack.LoadBalancerName(lb)).Return(openstackFloatingIP, nil)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.NoError(t, err)
 		require.NotNil(t, lb.Status.PublicIP)
 		require.Equal(t, openstackFloatingIP.FloatingIP, lb.Status.PublicIP.String())
@@ -4511,11 +4655,15 @@ func TestCreateLoadBalancer(t *testing.T) {
 		osLB := openstackLoadBalancerFixture(lb, withVipPortID(""))
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
+
+		// Without a VIP port only the description is searched.
+		networkClient := mock.NewMockNetworkingInterface(c)
+		networkClient.EXPECT().ListFloatingIPsByDescription(t.Context(), openstack.LoadBalancerName(lb)).Return(nil, nil)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, nil, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, coreerrors.ErrConsistency)
 	})
 }
@@ -4548,10 +4696,28 @@ func expectConvergedLoadBalancer(t *testing.T, c *gomock.Controller, lb *regionv
 	osLB := openstackLoadBalancerFixture(lb)
 
 	lbClient := mock.NewMockLoadBalancingInterface(c)
-	lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+	lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
+
+	expectConvergedTopology(t, lbClient, lb, osLB.ID, live)
+
+	return lbClient, expectNoFloatingIP(t, c, lb, osLB.VipPortID)
+}
+
+// topologyCalls are the first and last calls a converged topology pass makes.
+type topologyCalls struct {
+	first, last *gomock.Call
+}
+
+// expectConvergedTopology expects a pass over an Octavia load balancer whose
+// topology has already converged, with pools reporting the given live
+// members, keyed by listener name.
+func expectConvergedTopology(t *testing.T, lbClient *mock.MockLoadBalancingInterface, lb *regionv1.LoadBalancer, osLBID string, live map[string][]pools.Member) topologyCalls {
+	t.Helper()
 
 	osListeners := make([]listeners.Listener, 0, len(lb.Spec.Listeners))
 	osPools := make([]pools.Pool, 0, len(lb.Spec.Listeners))
+
+	var calls topologyCalls
 
 	for i := range lb.Spec.Listeners {
 		listener := &lb.Spec.Listeners[i]
@@ -4560,8 +4726,8 @@ func expectConvergedLoadBalancer(t *testing.T, c *gomock.Controller, lb *regionv
 		osListener := openstackListenerFixture(lb, listener)
 		osListener.DefaultPoolID = osPool.ID
 
-		lbClient.EXPECT().GetPool(t.Context(), osLB.ID, loadBalancerMatcher(lb), listenerCRDMatcher(listener.Name)).Return(osPool, nil)
-		lbClient.EXPECT().GetListener(t.Context(), osLB.ID, loadBalancerMatcher(lb), listenerCRDMatcher(listener.Name)).Return(osListener, nil)
+		lbClient.EXPECT().GetPool(t.Context(), osLBID, loadBalancerMatcher(lb), listenerCRDMatcher(listener.Name)).Return(osPool, nil)
+		lbClient.EXPECT().GetListener(t.Context(), osLBID, loadBalancerMatcher(lb), listenerCRDMatcher(listener.Name)).Return(osListener, nil)
 		lbClient.EXPECT().ListMembers(t.Context(), osPool.ID).Return(live[listener.Name], nil)
 
 		var osMonitors []monitors.Monitor
@@ -4573,16 +4739,16 @@ func expectConvergedLoadBalancer(t *testing.T, c *gomock.Controller, lb *regionv
 			lbClient.EXPECT().GetMonitor(t.Context(), osPool.ID, loadBalancerMatcher(lb), listenerCRDMatcher(listener.Name)).Return(osMonitor, nil)
 		}
 
-		lbClient.EXPECT().ListMonitors(t.Context(), osPool.ID, "").Return(osMonitors, nil)
+		calls.last = lbClient.EXPECT().ListMonitors(t.Context(), osPool.ID, "").Return(osMonitors, nil)
 
 		osListeners = append(osListeners, *osListener)
 		osPools = append(osPools, *osPool)
 	}
 
-	lbClient.EXPECT().ListListeners(t.Context(), osLB.ID, "").Return(osListeners, nil)
-	lbClient.EXPECT().ListPools(t.Context(), osLB.ID, "").Return(osPools, nil)
+	calls.first = lbClient.EXPECT().ListListeners(t.Context(), osLBID, "").Return(osListeners, nil)
+	lbClient.EXPECT().ListPools(t.Context(), osLBID, "").Return(osPools, nil)
 
-	return lbClient, expectNoFloatingIP(t, c, osLB.VipPortID)
+	return calls
 }
 
 func TestCreateLoadBalancerMemberHealth(t *testing.T) {
@@ -4619,7 +4785,7 @@ func TestCreateLoadBalancerMemberHealth(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		require.NoError(t, openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID))
+		require.NoError(t, openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID))
 
 		expected := []regionv1.LoadBalancerListenerStatus{
 			{
@@ -4658,7 +4824,7 @@ func TestCreateLoadBalancerMemberHealth(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		require.NoError(t, openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID))
+		require.NoError(t, openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID))
 		require.Equal(t, []regionv1.LoadBalancerMemberStatus{
 			memberStatus("10.0.0.5", 8080, regionv1.LoadBalancerMemberOperatingStatusNoMonitor),
 		}, lb.Status.Listeners[0].Members)
@@ -4685,7 +4851,7 @@ func TestCreateLoadBalancerMemberHealth(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		require.NoError(t, openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID))
+		require.NoError(t, openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID))
 		require.Equal(t, []regionv1.LoadBalancerMemberStatus{
 			memberStatus("10.0.0.5", 8080, regionv1.LoadBalancerMemberOperatingStatusDraining),
 			memberStatus("10.0.0.5", 8081, regionv1.LoadBalancerMemberOperatingStatusOffline),
@@ -4713,7 +4879,7 @@ func TestCreateLoadBalancerMemberHealth(t *testing.T) {
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		require.NoError(t, openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID))
+		require.NoError(t, openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID))
 		require.Equal(t, []regionv1.LoadBalancerMemberStatus{
 			memberStatus("10.0.0.6", 8080, regionv1.LoadBalancerMemberOperatingStatusOnline),
 		}, lb.Status.Listeners[0].Members)
@@ -4742,7 +4908,7 @@ func TestCreateLoadBalancerMemberHealth(t *testing.T) {
 		osListener.DefaultPoolID = osPool.ID
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 		lbClient.EXPECT().ListListeners(t.Context(), osLB.ID, "").Return([]listeners.Listener{*osListener}, nil)
 		lbClient.EXPECT().GetPool(t.Context(), osLB.ID, loadBalancerMatcher(lb), listenerCRDMatcher("http")).Return(osPool, nil)
 		lbClient.EXPECT().GetListener(t.Context(), osLB.ID, loadBalancerMatcher(lb), listenerCRDMatcher("http")).Return(osListener, nil)
@@ -4751,11 +4917,11 @@ func TestCreateLoadBalancerMemberHealth(t *testing.T) {
 		}, nil)
 		lbClient.EXPECT().BatchUpdateMembers(t.Context(), osPool.ID, gomock.Any()).Return(nil)
 
-		networkClient := expectNoFloatingIP(t, c, osLB.VipPortID)
+		networkClient := expectNoFloatingIP(t, c, lb, osLB.VipPortID)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, provisioners.ErrYield)
 		require.Equal(t, previous, lb.Status.Listeners)
 	})
@@ -4770,17 +4936,350 @@ func TestCreateLoadBalancerMemberHealth(t *testing.T) {
 		osLB := openstackLoadBalancerFixture(lb)
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 		lbClient.EXPECT().ListListeners(t.Context(), osLB.ID, "").Return(nil, nil)
 		lbClient.EXPECT().GetPool(t.Context(), osLB.ID, loadBalancerMatcher(lb), listenerCRDMatcher("http")).Return(nil, errOctaviaUnavailable)
 
-		networkClient := expectNoFloatingIP(t, c, osLB.VipPortID)
+		networkClient := expectNoFloatingIP(t, c, lb, osLB.VipPortID)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
-		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb, *network.Status.Openstack.SubnetID)
+		err := openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, regionFixture(), lb, *network.Status.Openstack.SubnetID)
 		require.ErrorIs(t, err, errOctaviaUnavailable)
 		require.Equal(t, previous, lb.Status.Listeners)
+	})
+}
+
+// resizeFixture is a load balancer resized from small to medium: the original
+// still serving at 10.0.0.42 and its replacement at 10.0.0.43.
+type resizeFixture struct {
+	network     *regionv1.Network
+	lb          *regionv1.LoadBalancer
+	original    *loadbalancers.LoadBalancer
+	replacement *loadbalancers.LoadBalancer
+	previous    []regionv1.LoadBalancerListenerStatus
+}
+
+func newResizeFixture(opts ...func(*regionv1.LoadBalancer)) *resizeFixture {
+	network := loadBalancerNetworkFixture()
+	lb := loadBalancerFixture(network, append([]func(*regionv1.LoadBalancer){withSize(regionv1.LoadBalancerSizeMedium)}, opts...)...)
+
+	previous := []regionv1.LoadBalancerListenerStatus{
+		{
+			Name: "http",
+			Members: []regionv1.LoadBalancerMemberStatus{
+				memberStatus("10.0.0.5", 8080, regionv1.LoadBalancerMemberOperatingStatusOnline),
+			},
+		},
+	}
+
+	lb.Status.VIPAddress = &corev1.IPv4Address{IP: net.ParseIP("10.0.0.42").To4()}
+	lb.Status.Listeners = previous
+
+	return &resizeFixture{
+		network:     network,
+		lb:          lb,
+		original:    openstackLoadBalancerFixture(lb, withSizeTag(regionv1.LoadBalancerSizeSmall)),
+		replacement: openstackLoadBalancerFixture(lb, withSizeTag(regionv1.LoadBalancerSizeMedium), withVip("10.0.0.43")),
+		previous:    previous,
+	}
+}
+
+func (f *resizeFixture) create(t *testing.T, lbClient openstack.LoadBalancingInterface, networkClient openstack.FloatingIPInterface) error {
+	t.Helper()
+
+	p := openstack.NewTestProvider(getClient(t, []client.Object{f.network}), regionFixture())
+
+	return openstack.CreateLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, loadBalancerSizesRegionFixture(), f.lb, *f.network.Status.Openstack.SubnetID)
+}
+
+// members are the live members of a converged pool for the fixture's
+// listener.
+func (f *resizeFixture) members() map[string][]pools.Member {
+	return map[string][]pools.Member{
+		"http": {openstackMemberWithStatus("10.0.0.5", 8080, "ONLINE")},
+	}
+}
+
+// requireServingOriginal asserts the status still describes the original.
+func (f *resizeFixture) requireServingOriginal(t *testing.T) {
+	t.Helper()
+
+	require.Equal(t, "10.0.0.42", f.lb.Status.VIPAddress.String())
+	require.Equal(t, f.previous, f.lb.Status.Listeners)
+}
+
+//nolint:maintidx // table of focused subtests; splitting would fragment the resize contract.
+func TestCreateLoadBalancerResize(t *testing.T) {
+	t.Parallel()
+
+	c := gomock.NewController(t)
+	t.Cleanup(c.Finish)
+
+	t.Run("ItBuildsAReplacementAndLeavesTheOriginalServing", func(t *testing.T) {
+		t.Parallel()
+
+		f := newResizeFixture(withPublicIP())
+
+		created := *f.replacement
+		created.ProvisioningStatus = "PENDING_CREATE"
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(f.lb)).Return([]loadbalancers.LoadBalancer{*f.original}, nil)
+		lbClient.EXPECT().CreateLoadBalancer(t.Context(), gomock.Cond(func(opts loadbalancers.CreateOpts) bool {
+			return opts.FlavorID == "medium-flavor" && opts.VipAddress == ""
+		})).Return(&created, nil)
+
+		err := f.create(t, lbClient, mock.NewMockNetworkingInterface(c))
+		require.ErrorIs(t, err, provisioners.ErrYield)
+		f.requireServingOriginal(t)
+	})
+
+	t.Run("ItKeepsTheFloatingIPUntilTheReplacementConverges", func(t *testing.T) {
+		t.Parallel()
+
+		f := newResizeFixture(withPublicIP())
+		listener := &f.lb.Spec.Listeners[0]
+
+		osPool := openstackPoolFixture(f.lb, listener)
+		osListener := openstackListenerFixture(f.lb, listener)
+		osListener.DefaultPoolID = osPool.ID
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(f.lb)).Return([]loadbalancers.LoadBalancer{*f.original, *f.replacement}, nil)
+		lbClient.EXPECT().ListListeners(t.Context(), f.replacement.ID, "").Return([]listeners.Listener{*osListener}, nil)
+		lbClient.EXPECT().GetPool(t.Context(), f.replacement.ID, loadBalancerMatcher(f.lb), listenerCRDMatcher("http")).Return(osPool, nil)
+		lbClient.EXPECT().GetListener(t.Context(), f.replacement.ID, loadBalancerMatcher(f.lb), listenerCRDMatcher("http")).Return(osListener, nil)
+		lbClient.EXPECT().ListMembers(t.Context(), osPool.ID).Return(nil, nil)
+		lbClient.EXPECT().BatchUpdateMembers(t.Context(), osPool.ID, gomock.Any()).Return(nil)
+
+		err := f.create(t, lbClient, mock.NewMockNetworkingInterface(c))
+		require.ErrorIs(t, err, provisioners.ErrYield)
+		f.requireServingOriginal(t)
+	})
+
+	t.Run("ItMovesTheFloatingIPThenDeletesTheOriginal", func(t *testing.T) {
+		t.Parallel()
+
+		f := newResizeFixture(withPublicIP())
+		floatingip := loadBalancerFloatingIPFixture(f.lb, f.original.VipPortID)
+		moved := loadBalancerFloatingIPFixture(f.lb, f.replacement.VipPortID)
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(f.lb)).Return([]loadbalancers.LoadBalancer{*f.original, *f.replacement}, nil)
+
+		topology := expectConvergedTopology(t, lbClient, f.lb, f.replacement.ID, f.members())
+
+		networkClient := mock.NewMockNetworkingInterface(c)
+		list := networkClient.EXPECT().ListFloatingIPsByDescription(t.Context(), openstack.LoadBalancerName(f.lb)).Return([]floatingips.FloatingIP{*floatingip}, nil).After(topology.last)
+		update := networkClient.EXPECT().UpdateFloatingIP(t.Context(), floatingip.ID, f.replacement.VipPortID, openstack.LoadBalancerName(f.lb)).Return(moved, nil).After(list)
+		lbClient.EXPECT().DeleteLoadBalancer(t.Context(), f.original.ID, true).Return(nil).After(update)
+
+		err := f.create(t, lbClient, networkClient)
+		require.ErrorIs(t, err, provisioners.ErrYield)
+		require.Equal(t, "10.0.0.43", f.lb.Status.VIPAddress.String())
+		require.Equal(t, moved.FloatingIP, f.lb.Status.PublicIP.String())
+		require.Equal(t, f.previous, f.lb.Status.Listeners)
+	})
+
+	// Taking a load balancer off the internet never waits for a replacement.
+	t.Run("ItDeletesTheFloatingIPBeforeTheTopology", func(t *testing.T) {
+		t.Parallel()
+
+		f := newResizeFixture()
+		floatingip := loadBalancerFloatingIPFixture(f.lb, f.original.VipPortID)
+
+		osPool := openstackPoolFixture(f.lb, &f.lb.Spec.Listeners[0])
+		osPool.ProvisioningStatus = "ERROR"
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(f.lb)).Return([]loadbalancers.LoadBalancer{*f.original, *f.replacement}, nil)
+		lbClient.EXPECT().ListListeners(t.Context(), f.replacement.ID, "").Return(nil, nil)
+		lbClient.EXPECT().GetPool(t.Context(), f.replacement.ID, loadBalancerMatcher(f.lb), listenerCRDMatcher("http")).Return(osPool, nil)
+
+		networkClient := mock.NewMockNetworkingInterface(c)
+		networkClient.EXPECT().ListFloatingIPsByDescription(t.Context(), openstack.LoadBalancerName(f.lb)).Return([]floatingips.FloatingIP{*floatingip}, nil)
+		networkClient.EXPECT().DeleteFloatingIP(t.Context(), floatingip.ID).Return(nil)
+
+		err := f.create(t, lbClient, networkClient)
+		require.ErrorIs(t, err, coreerrors.ErrConsistency)
+		f.requireServingOriginal(t)
+	})
+
+	// A client that cannot see the VIP change, such as a Kubernetes cloud
+	// controller, reads the VIP once provisioned: no pass may succeed while a
+	// replaced load balancer remains, and from the cut-over the status holds
+	// the replacement's VIP.
+	for _, status := range []string{"ACTIVE", "ERROR", "PENDING_DELETE"} {
+		t.Run("ItYieldsWhileTheReplacedRemains/"+status, func(t *testing.T) {
+			t.Parallel()
+
+			f := newResizeFixture()
+			f.original.ProvisioningStatus = status
+
+			lbClient := mock.NewMockLoadBalancingInterface(c)
+			lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(f.lb)).Return([]loadbalancers.LoadBalancer{*f.original, *f.replacement}, nil)
+
+			expectConvergedTopology(t, lbClient, f.lb, f.replacement.ID, f.members())
+
+			if status != "PENDING_DELETE" {
+				lbClient.EXPECT().DeleteLoadBalancer(t.Context(), f.original.ID, true).Return(nil)
+			}
+
+			networkClient := mock.NewMockNetworkingInterface(c)
+			networkClient.EXPECT().ListFloatingIPsByDescription(t.Context(), openstack.LoadBalancerName(f.lb)).Return(nil, nil)
+			networkClient.EXPECT().GetFloatingIP(t.Context(), f.original.VipPortID).Return(nil, coreerrors.ErrResourceNotFound)
+			networkClient.EXPECT().GetFloatingIP(t.Context(), f.replacement.VipPortID).Return(nil, coreerrors.ErrResourceNotFound)
+
+			err := f.create(t, lbClient, networkClient)
+			require.ErrorIs(t, err, provisioners.ErrYield)
+			require.Equal(t, "10.0.0.43", f.lb.Status.VIPAddress.String())
+		})
+	}
+
+	t.Run("ItSucceedsOnceOnlyTheReplacementRemains", func(t *testing.T) {
+		t.Parallel()
+
+		f := newResizeFixture()
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(f.lb)).Return([]loadbalancers.LoadBalancer{*f.replacement}, nil)
+
+		expectConvergedTopology(t, lbClient, f.lb, f.replacement.ID, f.members())
+
+		require.NoError(t, f.create(t, lbClient, expectNoFloatingIP(t, c, f.lb, f.replacement.VipPortID)))
+		require.Equal(t, "10.0.0.43", f.lb.Status.VIPAddress.String())
+	})
+
+	t.Run("ItRequiresTheUserToRecoverAFailedReplacement", func(t *testing.T) {
+		t.Parallel()
+
+		f := newResizeFixture(withPublicIP())
+		f.replacement.ProvisioningStatus = "ERROR"
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(f.lb)).Return([]loadbalancers.LoadBalancer{*f.original, *f.replacement}, nil)
+
+		err := f.create(t, lbClient, mock.NewMockNetworkingInterface(c))
+		require.ErrorIs(t, err, provisioners.ErrUserActionRequired)
+
+		var provisioningError *provisioners.Error
+
+		require.ErrorAs(t, err, &provisioningError)
+		require.Equal(t, "resizing the load balancer failed; it is still serving at its previous size; change the size to recover", provisioningError.Message())
+		f.requireServingOriginal(t)
+	})
+
+	// The failed replacement stays until the size changes, so turning the
+	// public IP off cannot wait for it.
+	t.Run("ItDeletesTheFloatingIPBehindAFailedReplacement", func(t *testing.T) {
+		t.Parallel()
+
+		f := newResizeFixture()
+		f.replacement.ProvisioningStatus = "ERROR"
+		floatingip := loadBalancerFloatingIPFixture(f.lb, f.original.VipPortID)
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(f.lb)).Return([]loadbalancers.LoadBalancer{*f.original, *f.replacement}, nil)
+
+		networkClient := mock.NewMockNetworkingInterface(c)
+		networkClient.EXPECT().ListFloatingIPsByDescription(t.Context(), openstack.LoadBalancerName(f.lb)).Return([]floatingips.FloatingIP{*floatingip}, nil)
+		networkClient.EXPECT().DeleteFloatingIP(t.Context(), floatingip.ID).Return(nil)
+
+		err := f.create(t, lbClient, networkClient)
+		require.ErrorIs(t, err, provisioners.ErrUserActionRequired)
+		require.Nil(t, f.lb.Status.PublicIP)
+		f.requireServingOriginal(t)
+	})
+
+	// Octavia can refuse the replacement outright, such as for quota, which
+	// must not keep the original on the internet.
+	t.Run("ItDeletesTheFloatingIPWhenTheReplacementIsRefused", func(t *testing.T) {
+		t.Parallel()
+
+		f := newResizeFixture()
+		floatingip := loadBalancerFloatingIPFixture(f.lb, f.original.VipPortID)
+
+		networkClient := mock.NewMockNetworkingInterface(c)
+		networkClient.EXPECT().ListFloatingIPsByDescription(t.Context(), openstack.LoadBalancerName(f.lb)).Return([]floatingips.FloatingIP{*floatingip}, nil)
+		remove := networkClient.EXPECT().DeleteFloatingIP(t.Context(), floatingip.ID).Return(nil)
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(f.lb)).Return([]loadbalancers.LoadBalancer{*f.original}, nil)
+		lbClient.EXPECT().CreateLoadBalancer(t.Context(), gomock.Any()).Return(nil, errOctaviaQuota).After(remove)
+
+		err := f.create(t, lbClient, networkClient)
+		require.ErrorIs(t, err, errOctaviaQuota)
+		require.Nil(t, f.lb.Status.PublicIP)
+		f.requireServingOriginal(t)
+	})
+
+	t.Run("ItDeletesAFailedReplacementWhenResizedBack", func(t *testing.T) {
+		t.Parallel()
+
+		f := newResizeFixture(withPublicIP(), withSize(regionv1.LoadBalancerSizeSmall))
+		f.replacement.ProvisioningStatus = "ERROR"
+		floatingip := loadBalancerFloatingIPFixture(f.lb, f.original.VipPortID)
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(f.lb)).Return([]loadbalancers.LoadBalancer{*f.original, *f.replacement}, nil)
+
+		expectConvergedTopology(t, lbClient, f.lb, f.original.ID, f.members())
+		lbClient.EXPECT().DeleteLoadBalancer(t.Context(), f.replacement.ID, true).Return(nil)
+
+		networkClient := mock.NewMockNetworkingInterface(c)
+		networkClient.EXPECT().ListFloatingIPsByDescription(t.Context(), openstack.LoadBalancerName(f.lb)).Return([]floatingips.FloatingIP{*floatingip}, nil)
+
+		err := f.create(t, lbClient, networkClient)
+		require.ErrorIs(t, err, provisioners.ErrYield)
+		require.Equal(t, "10.0.0.42", f.lb.Status.VIPAddress.String())
+	})
+
+	t.Run("ItRefusesTwoLoadBalancersOfTheSameSize", func(t *testing.T) {
+		t.Parallel()
+
+		f := newResizeFixture(withPublicIP())
+		duplicate := openstackLoadBalancerFixture(f.lb, withSizeTag(regionv1.LoadBalancerSizeMedium))
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(f.lb)).Return([]loadbalancers.LoadBalancer{*f.replacement, *duplicate}, nil)
+
+		err := f.create(t, lbClient, mock.NewMockNetworkingInterface(c))
+		require.ErrorIs(t, err, coreerrors.ErrConsistency)
+	})
+
+	// The handler refuses this; it is reachable only through a load balancer
+	// created while the API knew sizes and the controller did not.
+	t.Run("ItCannotReplaceALoadBalancerWithARequestedVIP", func(t *testing.T) {
+		t.Parallel()
+
+		f := newResizeFixture(withPublicIP(), withRequestedVIP("10.0.0.42"))
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(f.lb)).Return([]loadbalancers.LoadBalancer{*f.original}, nil)
+
+		err := f.create(t, lbClient, mock.NewMockNetworkingInterface(c))
+		require.ErrorIs(t, err, provisioners.ErrTerminal)
+		f.requireServingOriginal(t)
+	})
+
+	// Without a resize the floating IP converges before the topology, so a
+	// public IP does not wait on listener changes.
+	t.Run("ItConvergesTheFloatingIPBeforeTheTopology", func(t *testing.T) {
+		t.Parallel()
+
+		f := newResizeFixture(withPublicIP())
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(f.lb)).Return([]loadbalancers.LoadBalancer{*f.replacement}, nil)
+
+		topology := expectConvergedTopology(t, lbClient, f.lb, f.replacement.ID, f.members())
+
+		networkClient := expectNoFloatingIP(t, c, f.lb, f.replacement.VipPortID)
+		create := networkClient.EXPECT().CreateFloatingIP(t.Context(), f.replacement.VipPortID, openstack.LoadBalancerName(f.lb)).Return(loadBalancerFloatingIPFixture(f.lb, f.replacement.VipPortID), nil)
+		topology.first.After(create)
+
+		require.NoError(t, f.create(t, lbClient, networkClient))
 	})
 }
 
@@ -4811,6 +5310,7 @@ func TestOctaviaMemberOperatingStatus(t *testing.T) {
 	}
 }
 
+//nolint:maintidx // table of focused subtests; splitting would fragment the delete contract.
 func TestDeleteLoadBalancer(t *testing.T) {
 	t.Parallel()
 
@@ -4826,9 +5326,10 @@ func TestDeleteLoadBalancer(t *testing.T) {
 		lb.Status.VIPAddress = &corev1.IPv4Address{IP: net.ParseIP("10.0.0.42").To4()}
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(nil, coreerrors.ErrResourceNotFound)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return(nil, nil)
 
 		networkClient := mock.NewMockNetworkingInterface(c)
+		networkClient.EXPECT().ListFloatingIPsByDescription(t.Context(), openstack.LoadBalancerName(lb)).Return(nil, nil)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
@@ -4836,6 +5337,101 @@ func TestDeleteLoadBalancer(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, lb.Status.PublicIP)
 		require.Nil(t, lb.Status.VIPAddress)
+	})
+
+	// The floating IP is found by its description, so it is not leaked when its
+	// load balancer, and with it the VIP port, is already gone.
+	t.Run("LBNotFound_DeletesDescribedFloatingIP", func(t *testing.T) {
+		t.Parallel()
+
+		network := loadBalancerNetworkFixture()
+		lb := loadBalancerFixture(network, withPublicIP())
+
+		floatingip := loadBalancerFloatingIPFixture(lb, string(uuid.NewUUID()))
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return(nil, nil)
+
+		networkClient := mock.NewMockNetworkingInterface(c)
+		networkClient.EXPECT().ListFloatingIPsByDescription(t.Context(), openstack.LoadBalancerName(lb)).Return([]floatingips.FloatingIP{*floatingip}, nil)
+		networkClient.EXPECT().DeleteFloatingIP(t.Context(), floatingip.ID).Return(nil)
+
+		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
+
+		require.NoError(t, openstack.DeleteLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb))
+	})
+
+	// A resize leaves more than one load balancer, each of which may anchor a
+	// legacy floating IP.
+	t.Run("EveryLoadBalancer_Deleted", func(t *testing.T) {
+		t.Parallel()
+
+		network := loadBalancerNetworkFixture()
+		lb := loadBalancerFixture(network, withPublicIP())
+
+		original := openstackLoadBalancerFixture(lb)
+		replacement := openstackLoadBalancerFixture(lb, withSizeTag(regionv1.LoadBalancerSizeSmall))
+		floatingip := openstackFloatingIPFixture(&ports.Port{ID: original.VipPortID})
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*original, *replacement}, nil)
+		lbClient.EXPECT().DeleteLoadBalancer(t.Context(), original.ID, true).Return(nil)
+		lbClient.EXPECT().DeleteLoadBalancer(t.Context(), replacement.ID, true).Return(nil)
+
+		networkClient := mock.NewMockNetworkingInterface(c)
+		networkClient.EXPECT().ListFloatingIPsByDescription(t.Context(), openstack.LoadBalancerName(lb)).Return(nil, nil)
+		networkClient.EXPECT().GetFloatingIP(t.Context(), original.VipPortID).Return(floatingip, nil)
+		networkClient.EXPECT().GetFloatingIP(t.Context(), replacement.VipPortID).Return(nil, coreerrors.ErrResourceNotFound)
+		networkClient.EXPECT().DeleteFloatingIP(t.Context(), floatingip.ID).Return(nil)
+
+		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
+
+		err := openstack.DeleteLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb)
+		require.ErrorIs(t, err, provisioners.ErrYield)
+	})
+
+	t.Run("PendingLoadBalancer_OthersDeleted", func(t *testing.T) {
+		t.Parallel()
+
+		network := loadBalancerNetworkFixture()
+		lb := loadBalancerFixture(network)
+
+		pending := openstackLoadBalancerFixture(lb, withProvisioningStatus("PENDING_CREATE"), withVipPortID(""))
+		active := openstackLoadBalancerFixture(lb, withSizeTag(regionv1.LoadBalancerSizeSmall))
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*pending, *active}, nil)
+		lbClient.EXPECT().DeleteLoadBalancer(t.Context(), active.ID, true).Return(nil)
+
+		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
+
+		err := openstack.DeleteLoadBalancerWithClient(t.Context(), p, lbClient, expectNoFloatingIP(t, c, lb, active.VipPortID), lb)
+		require.ErrorIs(t, err, provisioners.ErrYield)
+	})
+
+	t.Run("DuplicateFloatingIPs_AllDeleted", func(t *testing.T) {
+		t.Parallel()
+
+		network := loadBalancerNetworkFixture()
+		lb := loadBalancerFixture(network, withPublicIP())
+
+		osLB := openstackLoadBalancerFixture(lb)
+		first := loadBalancerFloatingIPFixture(lb, osLB.VipPortID)
+		second := loadBalancerFloatingIPFixture(lb, string(uuid.NewUUID()))
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
+		lbClient.EXPECT().DeleteLoadBalancer(t.Context(), osLB.ID, true).Return(nil)
+
+		networkClient := mock.NewMockNetworkingInterface(c)
+		networkClient.EXPECT().ListFloatingIPsByDescription(t.Context(), openstack.LoadBalancerName(lb)).Return([]floatingips.FloatingIP{*first, *second}, nil)
+		networkClient.EXPECT().DeleteFloatingIP(t.Context(), first.ID).Return(nil)
+		networkClient.EXPECT().DeleteFloatingIP(t.Context(), second.ID).Return(nil)
+
+		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
+
+		err := openstack.DeleteLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb)
+		require.ErrorIs(t, err, provisioners.ErrYield)
 	})
 
 	pendingStates := []struct {
@@ -4856,9 +5452,9 @@ func TestDeleteLoadBalancer(t *testing.T) {
 			osLB := openstackLoadBalancerFixture(lb, withProvisioningStatus(tc.status))
 
 			lbClient := mock.NewMockLoadBalancingInterface(c)
-			lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+			lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 
-			networkClient := mock.NewMockNetworkingInterface(c)
+			networkClient := expectNoFloatingIP(t, c, lb, osLB.VipPortID)
 
 			p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
@@ -4876,10 +5472,10 @@ func TestDeleteLoadBalancer(t *testing.T) {
 		osLB := openstackLoadBalancerFixture(lb, withProvisioningStatus("ERROR"))
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 		lbClient.EXPECT().DeleteLoadBalancer(t.Context(), osLB.ID, true).Return(nil)
 
-		networkClient := expectNoFloatingIP(t, c, osLB.VipPortID)
+		networkClient := expectNoFloatingIP(t, c, lb, osLB.VipPortID)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
@@ -4895,15 +5491,15 @@ func TestDeleteLoadBalancer(t *testing.T) {
 		lb.Status.PublicIP = &corev1.IPv4Address{IP: net.ParseIP("12.34.56.78").To4()}
 
 		osLB := openstackLoadBalancerFixture(lb)
-		openstackFloatingIP := openstackFloatingIPFixture(&ports.Port{ID: osLB.VipPortID})
+		floatingip := loadBalancerFloatingIPFixture(lb, osLB.VipPortID)
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
 		networkClient := mock.NewMockNetworkingInterface(c)
 
 		gomock.InOrder(
-			lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil),
-			networkClient.EXPECT().GetFloatingIP(t.Context(), osLB.VipPortID).Return(openstackFloatingIP, nil),
-			networkClient.EXPECT().DeleteFloatingIP(t.Context(), openstackFloatingIP.ID).Return(nil),
+			lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil),
+			networkClient.EXPECT().ListFloatingIPsByDescription(t.Context(), openstack.LoadBalancerName(lb)).Return([]floatingips.FloatingIP{*floatingip}, nil),
+			networkClient.EXPECT().DeleteFloatingIP(t.Context(), floatingip.ID).Return(nil),
 			lbClient.EXPECT().DeleteLoadBalancer(t.Context(), osLB.ID, true).Return(nil),
 		)
 
@@ -4912,6 +5508,32 @@ func TestDeleteLoadBalancer(t *testing.T) {
 		err := openstack.DeleteLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb)
 		require.ErrorIs(t, err, provisioners.ErrYield)
 		require.Nil(t, lb.Status.PublicIP)
+	})
+
+	t.Run("WithLegacyFloatingIP_DeletesFIPThenLB", func(t *testing.T) {
+		t.Parallel()
+
+		network := loadBalancerNetworkFixture()
+		lb := loadBalancerFixture(network, withPublicIP())
+
+		osLB := openstackLoadBalancerFixture(lb)
+		floatingip := openstackFloatingIPFixture(&ports.Port{ID: osLB.VipPortID})
+
+		lbClient := mock.NewMockLoadBalancingInterface(c)
+		networkClient := mock.NewMockNetworkingInterface(c)
+
+		gomock.InOrder(
+			lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil),
+			networkClient.EXPECT().ListFloatingIPsByDescription(t.Context(), openstack.LoadBalancerName(lb)).Return(nil, nil),
+			networkClient.EXPECT().GetFloatingIP(t.Context(), osLB.VipPortID).Return(floatingip, nil),
+			networkClient.EXPECT().DeleteFloatingIP(t.Context(), floatingip.ID).Return(nil),
+			lbClient.EXPECT().DeleteLoadBalancer(t.Context(), osLB.ID, true).Return(nil),
+		)
+
+		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
+
+		err := openstack.DeleteLoadBalancerWithClient(t.Context(), p, lbClient, networkClient, lb)
+		require.ErrorIs(t, err, provisioners.ErrYield)
 	})
 
 	t.Run("NoFloatingIP_CascadesLB", func(t *testing.T) {
@@ -4923,10 +5545,10 @@ func TestDeleteLoadBalancer(t *testing.T) {
 		osLB := openstackLoadBalancerFixture(lb)
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 		lbClient.EXPECT().DeleteLoadBalancer(t.Context(), osLB.ID, true).Return(nil)
 
-		networkClient := expectNoFloatingIP(t, c, osLB.VipPortID)
+		networkClient := expectNoFloatingIP(t, c, lb, osLB.VipPortID)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
@@ -4934,7 +5556,7 @@ func TestDeleteLoadBalancer(t *testing.T) {
 		require.ErrorIs(t, err, provisioners.ErrYield)
 	})
 
-	t.Run("EmptyVipPortID_SkipsFIPProbe", func(t *testing.T) {
+	t.Run("EmptyVipPortID_SkipsPortProbe", func(t *testing.T) {
 		t.Parallel()
 
 		network := loadBalancerNetworkFixture()
@@ -4943,10 +5565,11 @@ func TestDeleteLoadBalancer(t *testing.T) {
 		osLB := openstackLoadBalancerFixture(lb, withVipPortID(""))
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 		lbClient.EXPECT().DeleteLoadBalancer(t.Context(), osLB.ID, true).Return(nil)
 
 		networkClient := mock.NewMockNetworkingInterface(c)
+		networkClient.EXPECT().ListFloatingIPsByDescription(t.Context(), openstack.LoadBalancerName(lb)).Return(nil, nil)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
@@ -4963,9 +5586,10 @@ func TestDeleteLoadBalancer(t *testing.T) {
 		osLB := openstackLoadBalancerFixture(lb)
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 
 		networkClient := mock.NewMockNetworkingInterface(c)
+		networkClient.EXPECT().ListFloatingIPsByDescription(t.Context(), openstack.LoadBalancerName(lb)).Return(nil, nil)
 		networkClient.EXPECT().GetFloatingIP(t.Context(), osLB.VipPortID).Return(nil, coreerrors.ErrConsistency)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
@@ -4981,7 +5605,7 @@ func TestDeleteLoadBalancer(t *testing.T) {
 		lb := loadBalancerFixture(network)
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(nil, coreerrors.ErrConsistency)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return(nil, coreerrors.ErrConsistency)
 
 		networkClient := mock.NewMockNetworkingInterface(c)
 
@@ -4998,15 +5622,15 @@ func TestDeleteLoadBalancer(t *testing.T) {
 		lb := loadBalancerFixture(network, withPublicIP())
 
 		osLB := openstackLoadBalancerFixture(lb)
-		openstackFloatingIP := openstackFloatingIPFixture(&ports.Port{ID: osLB.VipPortID})
+		floatingip := loadBalancerFloatingIPFixture(lb, osLB.VipPortID)
 
 		// FIP delete failure must short-circuit before cascade — no DeleteLoadBalancer expectation.
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 
 		networkClient := mock.NewMockNetworkingInterface(c)
-		networkClient.EXPECT().GetFloatingIP(t.Context(), osLB.VipPortID).Return(openstackFloatingIP, nil)
-		networkClient.EXPECT().DeleteFloatingIP(t.Context(), openstackFloatingIP.ID).Return(assert.AnError)
+		networkClient.EXPECT().ListFloatingIPsByDescription(t.Context(), openstack.LoadBalancerName(lb)).Return([]floatingips.FloatingIP{*floatingip}, nil)
+		networkClient.EXPECT().DeleteFloatingIP(t.Context(), floatingip.ID).Return(assert.AnError)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
@@ -5023,10 +5647,10 @@ func TestDeleteLoadBalancer(t *testing.T) {
 		osLB := openstackLoadBalancerFixture(lb)
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 		lbClient.EXPECT().DeleteLoadBalancer(t.Context(), osLB.ID, true).Return(assert.AnError)
 
-		networkClient := expectNoFloatingIP(t, c, osLB.VipPortID)
+		networkClient := expectNoFloatingIP(t, c, lb, osLB.VipPortID)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 
@@ -5049,7 +5673,7 @@ func TestDeleteLoadBalancerRaces(t *testing.T) {
 		lb.Status.PublicIP = &corev1.IPv4Address{IP: net.ParseIP("12.34.56.78").To4()}
 
 		osLB := openstackLoadBalancerFixture(lb)
-		openstackFloatingIP := openstackFloatingIPFixture(&ports.Port{ID: osLB.VipPortID})
+		floatingip := loadBalancerFloatingIPFixture(lb, osLB.VipPortID)
 
 		notFound := gophercloud.ErrUnexpectedResponseCode{Actual: http.StatusNotFound}
 
@@ -5057,9 +5681,9 @@ func TestDeleteLoadBalancerRaces(t *testing.T) {
 		networkClient := mock.NewMockNetworkingInterface(c)
 
 		gomock.InOrder(
-			lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil),
-			networkClient.EXPECT().GetFloatingIP(t.Context(), osLB.VipPortID).Return(openstackFloatingIP, nil),
-			networkClient.EXPECT().DeleteFloatingIP(t.Context(), openstackFloatingIP.ID).Return(notFound),
+			lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil),
+			networkClient.EXPECT().ListFloatingIPsByDescription(t.Context(), openstack.LoadBalancerName(lb)).Return([]floatingips.FloatingIP{*floatingip}, nil),
+			networkClient.EXPECT().DeleteFloatingIP(t.Context(), floatingip.ID).Return(notFound),
 			lbClient.EXPECT().DeleteLoadBalancer(t.Context(), osLB.ID, true).Return(nil),
 		)
 
@@ -5083,10 +5707,10 @@ func TestDeleteLoadBalancerRaces(t *testing.T) {
 		notFound := gophercloud.ErrUnexpectedResponseCode{Actual: http.StatusNotFound}
 
 		lbClient := mock.NewMockLoadBalancingInterface(c)
-		lbClient.EXPECT().GetLoadBalancer(t.Context(), loadBalancerMatcher(lb)).Return(osLB, nil)
+		lbClient.EXPECT().GetLoadBalancers(t.Context(), loadBalancerMatcher(lb)).Return([]loadbalancers.LoadBalancer{*osLB}, nil)
 		lbClient.EXPECT().DeleteLoadBalancer(t.Context(), osLB.ID, true).Return(notFound)
 
-		networkClient := expectNoFloatingIP(t, c, osLB.VipPortID)
+		networkClient := expectNoFloatingIP(t, c, lb, osLB.VipPortID)
 
 		p := openstack.NewTestProvider(getClient(t, []client.Object{network}), regionFixture())
 

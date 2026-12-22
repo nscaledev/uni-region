@@ -91,3 +91,60 @@ func TestUpdateSubnetSendsHostRoutes(t *testing.T) {
 		})
 	}
 }
+
+// Neutron's description filter is not relied on to be exact, so the client
+// keeps only exact matches.
+func TestListFloatingIPsByDescriptionKeepsExactMatches(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/floatingips", r.URL.Path)
+		assert.Equal(t, "lb-a", r.URL.Query().Get("description"))
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+
+		fmt.Fprint(w, `{"floatingips":[{"id":"exact","description":"lb-a"},{"id":"longer","description":"lb-ab"}]}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	client := openstack.NewTestNetworkClient(srv.URL + "/")
+
+	result, err := client.ListFloatingIPsByDescription(t.Context(), "lb-a")
+	require.NoError(t, err)
+	require.Len(t, result, 1)
+	require.Equal(t, "exact", result[0].ID)
+}
+
+func TestUpdateFloatingIPSendsPortAndDescription(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodPut, r.Method)
+		assert.Equal(t, "/floatingips/fip", r.URL.Path)
+
+		var body struct {
+			FloatingIP map[string]string `json:"floatingip"`
+		}
+
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+
+			return
+		}
+
+		assert.Equal(t, map[string]string{"port_id": "port", "description": "lb-a"}, body.FloatingIP)
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+
+		fmt.Fprint(w, `{"floatingip":{"id":"fip","port_id":"port","description":"lb-a"}}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	client := openstack.NewTestNetworkClient(srv.URL + "/")
+
+	result, err := client.UpdateFloatingIP(t.Context(), "fip", "port", "lb-a")
+	require.NoError(t, err)
+	require.Equal(t, "port", result.PortID)
+}

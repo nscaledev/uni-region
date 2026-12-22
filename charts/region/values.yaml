@@ -135,6 +135,18 @@ organization: nscaledev
 #             maxIOPS: 25000
 #             maxThroughputMiBps: 500
 #           encrypted: true
+#     # Load balancer service configuration.  Without it the region offers no
+#     # load balancer sizes and every load balancer uses Octavia's default
+#     # flavor.  Roll out the controllers that understand sizes before adding
+#     # this, or a load balancer created in between is rebuilt once.
+#     loadBalancer:
+#       # Size given to a load balancer that requests none, defaults to small.
+#       defaultSize: small
+#       # Octavia flavor ID for every size; all three are required.
+#       flavors:
+#         small: 5c9a9e7e-0a6a-4c64-9b0e-8a9b7b1f3e11
+#         medium: 9d7f5d2c-3b1e-4f0a-8c6e-2f4b1a7d9e22
+#         large: 1e3b7c9a-6d2f-4a8e-b5c1-7f9e2d4a6b33
 
 # REST server specific configuration.
 server:

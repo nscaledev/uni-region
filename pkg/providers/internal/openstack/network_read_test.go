@@ -255,7 +255,7 @@ var neutronWrites = map[string]bool{
 	"CreateNetwork": true, "DeleteNetwork": true, "CreateSubnet": true, "UpdateSubnet": true, "DeleteSubnet": true,
 	"CreateRouter": true, "DeleteRouter": true, "AddRouterInterface": true, "RemoveRouterInterface": true,
 	"CreateSecurityGroup": true, "DeleteSecurityGroup": true, "CreateSecurityGroupRule": true, "DeleteSecurityGroupRule": true,
-	"CreateFloatingIP": true, "DeleteFloatingIP": true, "CreateServerPort": true, "UpdatePort": true, "DeletePort": true,
+	"CreateFloatingIP": true, "UpdateFloatingIP": true, "DeleteFloatingIP": true, "CreateServerPort": true, "UpdatePort": true, "DeletePort": true,
 	"UpdateQuotas": true,
 }
 

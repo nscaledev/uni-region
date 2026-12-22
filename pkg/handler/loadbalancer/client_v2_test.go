@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -86,11 +87,48 @@ func newLBFakeClientBuilder(t *testing.T, objects ...runtime.Object) *fake.Clien
 
 	builder := fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(restMapper)
 
+	// Create and update read the network's region, so one without load
+	// balancer sizes stands in unless a test brings its own.
+	if !slices.ContainsFunc(objects, func(object runtime.Object) bool {
+		_, ok := object.(*regionv1.Region)
+		return ok
+	}) {
+		objects = append(objects, testRegion(nil))
+	}
+
 	for _, object := range objects {
 		builder = builder.WithRuntimeObjects(object)
 	}
 
 	return builder
+}
+
+func testRegion(loadBalancer *regionv1.RegionOpenstackLoadBalancerSpec) *regionv1.Region {
+	return &regionv1.Region{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      lbRegionID,
+			Namespace: lbNamespace,
+		},
+		Spec: regionv1.RegionSpec{
+			Provider: regionv1.ProviderOpenstack,
+			Openstack: &regionv1.RegionOpenstackSpec{
+				LoadBalancer: loadBalancer,
+			},
+		},
+	}
+}
+
+// testSizedRegion maps every load balancer size, defaulting to medium so a
+// default is told apart from the CRD's own.
+func testSizedRegion() *regionv1.Region {
+	return testRegion(&regionv1.RegionOpenstackLoadBalancerSpec{
+		DefaultSize: regionv1.LoadBalancerSizeMedium,
+		Flavors: regionv1.LoadBalancerFlavors{
+			Small:  "small-flavor",
+			Medium: "medium-flavor",
+			Large:  "large-flavor",
+		},
+	})
 }
 
 func getLoadBalancer(t *testing.T, cli client.Client, loadBalancerID string) *regionv1.LoadBalancer {
@@ -1211,4 +1249,211 @@ func TestUpdateV2ConflictRollsBackAllocation(t *testing.T) {
 	_, err := client.UpdateV2(withPrincipal(rbac.NewContext(t.Context(), projectACL(identityapi.Read, identityapi.Update))), idstest.MustParseLoadBalancerID(lbLoadBalancerID), request)
 	require.Error(t, err)
 	require.True(t, coreerrors.IsConflict(err), "expected 409 conflict, got: %v", err)
+}
+
+func TestCreateV2Size(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		region    *regionv1.Region
+		requested *openapi.LoadBalancerSizeV2
+		expected  regionv1.LoadBalancerSize
+	}{
+		{
+			name:     "OmittedUsesTheRegionDefault",
+			region:   testSizedRegion(),
+			expected: regionv1.LoadBalancerSizeMedium,
+		},
+		{
+			name:      "Requested",
+			region:    testSizedRegion(),
+			requested: ptr.To(openapi.LoadBalancerSizeV2Large),
+			expected:  regionv1.LoadBalancerSizeLarge,
+		},
+		{
+			name:   "OmittedInARegionWithoutSizes",
+			region: testRegion(nil),
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctrl := gomock.NewController(t)
+			mockIdentity := identitymock.NewMockClientWithResponsesInterface(ctrl)
+			expectAllocationCreate(t, mockIdentity, identityapi.ResourceAllocationList{
+				{Kind: "loadbalancers", Committed: 1, Reserved: 0},
+				{Kind: "publicips", Committed: 1, Reserved: 0},
+			})
+
+			cli := newLBFakeClientBuilder(t, testLBNetworkWithProject(lbProjectID), test.region).Build()
+			lbClient := loadbalancer.New(common.ClientArgs{
+				Client:    cli,
+				Namespace: lbNamespace,
+				Identity:  mockIdentity,
+			})
+
+			request := minimalCreateRequest()
+			request.Spec.Size = test.requested
+
+			result, err := lbClient.CreateV2(withPrincipal(rbac.NewContext(t.Context(), projectACL(identityapi.Create))), request)
+			require.NoError(t, err)
+
+			if test.expected == "" {
+				require.Nil(t, result.Spec.Size)
+			} else {
+				require.Equal(t, ptr.To(openapi.LoadBalancerSizeV2(test.expected)), result.Spec.Size)
+			}
+
+			require.Equal(t, test.expected, getLoadBalancer(t, cli, result.Metadata.Id).Spec.Size)
+		})
+	}
+}
+
+func TestCreateV2RejectsSizeInARegionWithoutSizes(t *testing.T) {
+	t.Parallel()
+
+	cli := newLBFakeClientBuilder(t, testLBNetworkWithProject(lbProjectID)).Build()
+	lbClient := loadbalancer.New(common.ClientArgs{
+		Client:    cli,
+		Namespace: lbNamespace,
+		Identity:  identitymock.NewMockClientWithResponsesInterface(gomock.NewController(t)),
+	})
+
+	request := minimalCreateRequest()
+	request.Spec.Size = ptr.To(openapi.LoadBalancerSizeV2Small)
+
+	_, err := lbClient.CreateV2(withPrincipal(rbac.NewContext(t.Context(), projectACL(identityapi.Create))), request)
+	require.True(t, coreerrors.IsUnprocessableContent(err), "expected 422 unprocessable content, got: %v", err)
+
+	loadBalancers := &regionv1.LoadBalancerList{}
+	require.NoError(t, cli.List(t.Context(), loadBalancers, client.InNamespace(lbNamespace)))
+	require.Empty(t, loadBalancers.Items)
+}
+
+func TestUpdateV2Size(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		region       *regionv1.Region
+		current      regionv1.LoadBalancerSize
+		requestedVIP bool
+		requested    *openapi.LoadBalancerSizeV2
+		expected     regionv1.LoadBalancerSize
+		rejected     bool
+	}{
+		{
+			name:     "OmittedKeepsTheCurrentSize",
+			region:   testSizedRegion(),
+			current:  regionv1.LoadBalancerSizeLarge,
+			expected: regionv1.LoadBalancerSizeLarge,
+		},
+		{
+			name:      "TheCurrentSizeInARegionNoLongerWithSizes",
+			region:    testRegion(nil),
+			current:   regionv1.LoadBalancerSizeSmall,
+			requested: ptr.To(openapi.LoadBalancerSizeV2Small),
+			expected:  regionv1.LoadBalancerSizeSmall,
+		},
+		{
+			name:      "ChangedSize",
+			region:    testSizedRegion(),
+			current:   regionv1.LoadBalancerSizeSmall,
+			requested: ptr.To(openapi.LoadBalancerSizeV2Large),
+			expected:  regionv1.LoadBalancerSizeLarge,
+		},
+		// Setting a size replaces the load balancer even if the size's
+		// flavor is the provider default.
+		{
+			name:      "SizeOnAnUnsizedLoadBalancer",
+			region:    testSizedRegion(),
+			requested: ptr.To(openapi.LoadBalancerSizeV2Small),
+			expected:  regionv1.LoadBalancerSizeSmall,
+		},
+		{
+			name:     "OmittedOnAnUnsizedLoadBalancer",
+			region:   testSizedRegion(),
+			expected: "",
+		},
+		{
+			name:      "ChangedSizeInARegionWithoutSizes",
+			region:    testRegion(nil),
+			current:   regionv1.LoadBalancerSizeSmall,
+			requested: ptr.To(openapi.LoadBalancerSizeV2Large),
+			rejected:  true,
+		},
+		{
+			name:         "ChangedSizeWithARequestedVIP",
+			region:       testSizedRegion(),
+			current:      regionv1.LoadBalancerSizeSmall,
+			requestedVIP: true,
+			requested:    ptr.To(openapi.LoadBalancerSizeV2Large),
+			rejected:     true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctrl := gomock.NewController(t)
+			mockIdentity := identitymock.NewMockClientWithResponsesInterface(ctrl)
+
+			if !test.rejected {
+				expectAllocationUpdate(t, mockIdentity, identityapi.ResourceAllocationList{
+					{Kind: "loadbalancers", Committed: 1, Reserved: 0},
+				})
+			}
+
+			resource := testLoadBalancerResource(t, false)
+			resource.Spec.Size = test.current
+
+			if !test.requestedVIP {
+				resource.Spec.RequestedVIPAddress = nil
+			}
+
+			cli := newLBFakeClientBuilder(t, testLBNetworkWithProject(lbProjectID), resource, test.region).Build()
+			lbClient := loadbalancer.New(common.ClientArgs{
+				Client:    cli,
+				Namespace: lbNamespace,
+				Identity:  mockIdentity,
+			})
+
+			request := minimalUpdateRequest()
+			request.Spec.PublicIP = ptr.To(false)
+			request.Spec.Size = test.requested
+
+			result, err := lbClient.UpdateV2(withPrincipal(rbac.NewContext(t.Context(), projectACL(identityapi.Read, identityapi.Update))), idstest.MustParseLoadBalancerID(lbLoadBalancerID), request)
+
+			if test.rejected {
+				require.True(t, coreerrors.IsUnprocessableContent(err), "expected 422 unprocessable content, got: %v", err)
+				require.Equal(t, test.current, getLoadBalancer(t, cli, lbLoadBalancerID).Spec.Size)
+
+				return
+			}
+
+			require.NoError(t, err)
+			require.Equal(t, test.expected, getLoadBalancer(t, cli, lbLoadBalancerID).Spec.Size)
+
+			if test.expected == "" {
+				require.Nil(t, result.Spec.Size)
+			} else {
+				require.Equal(t, ptr.To(openapi.LoadBalancerSizeV2(test.expected)), result.Spec.Size)
+			}
+		})
+	}
+}
+
+func TestGetV2Size(t *testing.T) {
+	t.Parallel()
+
+	unsized := testLoadBalancerResource(t, false)
+	require.Nil(t, getV2(t, unsized).Spec.Size)
+
+	sized := testLoadBalancerResource(t, false)
+	sized.Spec.Size = regionv1.LoadBalancerSizeMedium
+	require.Equal(t, ptr.To(openapi.LoadBalancerSizeV2Medium), getV2(t, sized).Spec.Size)
 }
